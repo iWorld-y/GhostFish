@@ -3,34 +3,49 @@ package browser
 import (
 	"context"
 	"net/url"
+	"strings"
 
 	"github.com/egoist/mygo"
 )
 
 // browserTab 保存一个页面及地址栏的运行期状态。
 type browserTab struct {
-	id               uint64
-	view             *mygo.WebView
-	title            string
-	url              string
-	input            string
-	errorText        string
-	editing          bool
-	focused          bool
-	pending          bool
-	generation       uint64
-	cancelNavigation context.CancelFunc
-	openedPage       bool
-	loadingPage      bool
-	startupLoading   bool
-	loadingInput     string
-	openingFirstPage bool
-	authURL          string
-	authSourceURL    string
-	authLoading      bool
-	authMainFrame    bool
-	authPrepared     *preparedAuth
-	authPrompt       *authPrompt
+	id                uint64
+	view              *mygo.WebView
+	title             string
+	url               string
+	input             string
+	errorText         string
+	editing           bool
+	focused           bool
+	pending           bool
+	generation        uint64
+	cancelNavigation  context.CancelFunc
+	openedPage        bool
+	loadingPage       bool
+	startupLoading    bool
+	loadingInput      string
+	openingFirstPage  bool
+	navCandidateURL   string
+	navCandidateGen   uint64
+	navCandidateValid bool
+	navHistoryEpoch   uint64
+	navPageTitle      string
+	navTitleTracking  bool
+	lastVisitID       uint64
+	lastVisitURL      string
+	authURL           string
+	authSourceURL     string
+	authLoading       bool
+	authMainFrame     bool
+	authPrepared      *preparedAuth
+	authPrompt        *authPrompt
+}
+
+// isReusableBlank 判断当前标签是否为空白、无草稿且无待处理导航，可供列表打开条目直接复用。
+func (t *browserTab) isReusableBlank() bool {
+	return !t.openedPage && !t.loadingPage && !t.pending && !t.startupLoading &&
+		strings.TrimSpace(t.input) == "" && t.authPrompt == nil
 }
 
 // showsAddress 只为尚未打开网页的新标签显示地址栏。
@@ -108,12 +123,27 @@ func (t *browserTab) failPageLoad(source *mygo.WebView, message string) bool {
 	return true
 }
 
-// beginNavigation 使同一标签页中更早的异步导航结果失效。
+// effectivePageTitle 返回当前文档的真实标题；若导航后尚未收到新页面标题，返回空串避免沿用上一页标题。
+func (t *browserTab) effectivePageTitle() string {
+	if t.navTitleTracking {
+		return t.navPageTitle
+	}
+	return t.title
+}
+
+// beginNavigation 使同一标签页中更早的异步导航结果和待记录候选失效。
 func (t *browserTab) beginNavigation() uint64 {
 	if t.cancelNavigation != nil {
 		t.cancelNavigation()
 		t.cancelNavigation = nil
 	}
+	t.navCandidateValid = false
+	t.navCandidateURL = ""
+	t.navHistoryEpoch = 0
+	t.navPageTitle = ""
+	t.navTitleTracking = false
+	t.lastVisitID = 0
+	t.lastVisitURL = ""
 	t.generation++
 	return t.generation
 }

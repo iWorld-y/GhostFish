@@ -81,6 +81,12 @@ func (a *Controller) syncTrayMenu() {
 	if a.tray == nil {
 		return
 	}
+	if a.locked {
+		a.tray.through.SetChecked(false)
+		a.tray.through.SetSubtitle("应用已锁定")
+		a.tray.visible.SetLabel("解锁窗口")
+		return
+	}
 	a.tray.through.SetChecked(a.st.ClickThrough)
 	if a.settingsOpen && a.st.ClickThrough {
 		a.tray.through.SetSubtitle("设置打开时暂时暂停")

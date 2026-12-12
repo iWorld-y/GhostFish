@@ -8,14 +8,21 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// view 绘制标签栏、地址栏和当前标签页的网页。
+// view 绘制标签栏、地址栏和当前标签页的网页；锁定期间禁止渲染任何标签、表单或 WebView。
 func (a *Browser) View(c *ui.Context) {
+	if a.locked.Load() {
+		ui.Box(c).Fill().Background(c.Theme().Background)
+		return
+	}
 	tab := a.tabs.active
 	if tab == nil {
 		return
 	}
 	ui.Column(c).Fill().Background(c.Theme().Background).AlignItems(ui.Stretch).Children(func() {
 		a.tabBar(c)
+		if runtime.GOOS == "darwin" {
+			a.starNoticeBar(c)
+		}
 		if tab.showsAddress() {
 			a.addressBar(c, tab)
 		}
@@ -25,7 +32,9 @@ func (a *Browser) View(c *ui.Context) {
 			ui.WebView(c, tab.view).Grow(1)
 		}
 	})
-
+	if runtime.GOOS == "darwin" {
+		a.libraryPanelView(c)
+	}
 }
 
 // tabBar 为平台窗口按钮留出空间，并绘制可滚动的标签页。

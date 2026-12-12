@@ -55,7 +55,14 @@ func (a *Controller) noteRecoveryLost(registeredBefore [4]bool) {
 
 // ensureRecoverable 只在录入或保存回滚真的没能恢复旧快捷键时，
 // 把窗口拉回可见、不穿透。用户仍可通过可用的入口主动更改状态。
+// 锁定期间不得显示浏览窗口，仅引导至独立解锁界面。
 func (a *Controller) ensureRecoverable() {
+	if a.locked {
+		if !a.hasDisplayEntry() {
+			a.requestUnlockDisplay()
+		}
+		return
+	}
 	if !a.restoreFailed() || (!a.settingsOpen && a.trayAvailable) {
 		return
 	}
@@ -138,6 +145,14 @@ func (a *Controller) setTrayAvailable(available bool) {
 	}
 	a.trayAvailable = available
 	if !available {
+		if a.locked {
+			if !a.shortcutAvailable(cfg.ShortcutHidden) {
+				a.requestUnlockDisplay()
+			}
+			a.warnTrayUnavailable("托盘宿主或图标不可用")
+			a.syncTrayMenu()
+			return
+		}
 		if a.st.ClickThrough && !a.shortcutAvailable(cfg.ShortcutThrough) {
 			a.st.ClickThrough = false
 			a.applyClickThrough()

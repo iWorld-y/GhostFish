@@ -15,6 +15,9 @@ func (a *Controller) reportTrayFailure(err error) {
 }
 
 func (a *Controller) changeOpacity(delta float64) {
+	if a.locked {
+		return
+	}
 	next := cfg.Round2(a.st.Opacity + delta)
 	if a.st.Settings != nil {
 		next = a.st.Settings.ClampOpacity(next)
@@ -31,6 +34,9 @@ func (a *Controller) changeOpacity(delta float64) {
 }
 
 func (a *Controller) toggleClickThrough() {
+	if a.locked {
+		return
+	}
 	if !a.st.ClickThrough && !a.canClickThrough() {
 		fmt.Fprintln(os.Stderr, "ghostfish: 托盘和穿透快捷键均不可用，无法开启穿透")
 		return
@@ -41,8 +47,12 @@ func (a *Controller) toggleClickThrough() {
 	reportState(a.st)
 }
 
-// ToggleHidden 按可用恢复入口切换窗口显示状态。
+// ToggleHidden 按可用恢复入口切换窗口显示状态；锁定时仅打开独立解锁界面。
 func (a *Controller) ToggleHidden() {
+	if a.locked {
+		a.requestUnlockDisplay()
+		return
+	}
 	if a.windowShown() && !a.trayAvailable && !a.shortcutAvailable(cfg.ShortcutHidden) {
 		return
 	}
