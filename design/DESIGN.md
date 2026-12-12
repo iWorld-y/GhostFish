@@ -369,3 +369,30 @@ const save = GF.button('保存', {
 | 2026-11-17 | 依据当前关联源码建立 macOS 主要界面原型、组件状态目录和共享样式 |
 | 2026-11-17 | 产物先暂存在 Open Design 工作目录的 `design/` 中；用户随后明确正式目标为 `/Users/jty/project/GhostFish/design/` |
 | 2026-11-17 | 补充源码索引、明确网页映射与原生实现差异，并记录未执行的运行时验证 |
+| 2026-12-12 | 同步 macOS 应用锁与历史/收藏设计基线：补充标签栏星标与共用列表入口、500 条历史上限、关闭前不可恢复清空确认与待清理重试规则，明确 Windows/Linux 界面保持原样 |
+
+## 11. 应用锁、历史记录与收藏夹设计基线（仅 macOS）
+
+以下规则仅适用于 macOS；Windows 和 Linux 保持原有标签栏、固定快捷键和无设置入口的界面，不新增星标、共用列表入口或应用锁界面。
+
+### 11.1 新增源码对应
+
+| 代码位置 | 关键符号 | 负责的规则 |
+| --- | --- | --- |
+| `internal/applock/` | `Manager`、`CheckStartup`、`Unlock`、`Lock`、`Enable`、`ChangePassword`、`Disable`、`Reset` | 独立密码密钥保护（Argon2id + AES-256-GCM）、会话加解密、单实例锁与中断可恢复重置 |
+| `internal/app/unlock_ui.go` | `UnlockViewController`、`View` | 完全不透明、可点击的独立解锁窗口，以及不可恢复清空重置二次确认 |
+| `internal/app/session.go` | `Session`、`Start`、`HandleQuickLock`、`HandleSuspend`、`HandleResume` | 启动前验证、休眠前锁定、唤醒无闪现复查与重置流程协调 |
+| `internal/library/` | `Manager`、`NormalizeURL`、`RecordVisit`、`AddBookmark`、`ClearCategories` | 网址规范化与敏感参数整条跳过、500 条历史上限、独立加密文件（`history.enc`、`bookmarks.enc`）和待清理标记 |
+| `internal/browser/browser_ui_mac.go` | `macTabBar` | 标签栏右侧按开关显示当前页星标（宽 32）与共用列表入口（宽 32），紧邻设置按钮（宽 36），窄窗口保持拖动区与标签横向滚动 |
+| `internal/browser/library_ui.go` | `libraryPanelView`、`toggleCurrentTabBookmark`、`openLibraryEntry` | 共用历史/收藏模态面板、改名、单条删除、确认清空历史，以及复用无草稿空白标签或新建标签打开 |
+| `internal/settings/view.go` | `privacySection` | 设置模态内「隐私与安全」分组：应用锁、可自定义快速锁定键（默认 `⌘ ⇧ Q`，附 macOS 注销冲突提示）、历史与收藏独立开关、保存前清空确认与清理失败重试入口 |
+
+### 11.2 入口、容量与清空约束
+
+| 项目 | 规则 |
+| --- | --- |
+| 标签栏列表与星标入口 | 两项均关闭时隐藏；开启任一项显示共用列表入口（面板仅含已开启类别）；开启收藏夹时额外显示星标，地址栏隐藏后仍可操作；锁定时立即隐藏面板且解锁后不自动展开 |
+| 历史上限与去重 | 按规范网址去重，重访置顶，最多保留 500 条；第 501 条仅淘汰最旧历史，同网址收藏保持不变 |
+| 收藏独立性 | 收藏按收藏时间倒序，支持自定义名称且不被网页标题或重访覆盖；同网址标签同步星标；关闭历史或清空历史不影响收藏 |
+| 关闭开关清空规则 | 保存关闭历史或收藏前必须列出永久删除的类别并提示不可恢复；取消、重新勾选或其他字段校验失败不删除；确认后先持久化待清理标记再删除文件与临时文件，失败时隔离旧数据并在重试清理完成前禁止重新开启 |
+| 应用锁交互边界 | 解锁界面始终 100% 不透明且接收鼠标，不受主窗口 0% 不透明度或穿透影响；关闭应用锁保留已加密的历史与收藏；忘记密码确认重置时清空两类数据、临时文件与旧密钥并回到空白页 |
