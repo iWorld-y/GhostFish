@@ -1084,7 +1084,7 @@ func TestUnlockViewPureWhiteInDarkModeCompactLayoutFocusAndEnterSubmit(t *testin
 
 	// 2. 适配小窗尺寸：不崩溃且控件完整可见，原地确认重置与取消正常工作。
 	ctrl.Prepare(applock.StartupStatus{NeedsUnlock: true})
-	tester.SetSize(300, 260)
+	tester.Resize(300, 260)
 	tester.Frame()
 	smallCorner := tester.Image().RGBAAt(4, 4)
 	if smallCorner.R != 255 || smallCorner.G != 255 || smallCorner.B != 255 {

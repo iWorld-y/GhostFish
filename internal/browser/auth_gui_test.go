@@ -77,19 +77,22 @@ func TestAuthDialogWebViewBasic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tab := a.tabs.add(view)
-	a.watchTabView(tab, view)
-	view.Page().OnDidFinishLoad(func() {
-		select {
-		case finished <- struct{}{}:
-		default:
-		}
+	var tab *browserTab
+	mygo.RunOnMain(func() {
+		tab = a.tabs.add(view)
+		a.watchTabView(tab, view)
+		view.Page().OnDidFinishLoad(func() {
+			select {
+			case finished <- struct{}{}:
+			default:
+			}
+		})
+		a.installAuthHandler(tab, view, "")
+		a.win.Hide()
+		a.win.SetOpacity(0)
+		a.win.SetIgnoreMouseEvents(true)
+		a.startNavigation(tab, redirect.URL+"/start", true)
 	})
-	a.installAuthHandler(tab, view, "")
-	a.win.Hide()
-	a.win.SetOpacity(0)
-	a.win.SetIgnoreMouseEvents(true)
-	mygo.RunOnMain(func() { a.startNavigation(tab, redirect.URL+"/start", true) })
 	var prompt *authPrompt
 	select {
 	case prompt = <-prompts:
@@ -194,17 +197,20 @@ func TestAuthDialogWhenProbeFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tab := a.tabs.add(view)
-	a.watchTabView(tab, view)
-	a.installAuthHandler(tab, view, "")
-	view.Page().OnDidFinishLoad(func() {
-		select {
-		case finished <- struct{}{}:
-		default:
-		}
+	var tab *browserTab
+	mygo.RunOnMain(func() {
+		tab = a.tabs.add(view)
+		a.watchTabView(tab, view)
+		a.installAuthHandler(tab, view, "")
+		view.Page().OnDidFinishLoad(func() {
+			select {
+			case finished <- struct{}{}:
+			default:
+			}
+		})
+		a.win.Show()
+		a.startNavigation(tab, server.URL+"/private", false)
 	})
-	a.win.Show()
-	mygo.RunOnMain(func() { a.startNavigation(tab, server.URL+"/private", false) })
 	var p *authPrompt
 	select {
 	case p = <-prompts:
@@ -314,17 +320,20 @@ func TestWebViewSubresourceDoesNotTriggerAuth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tab := a.tabs.add(view)
-			a.watchTabView(tab, view)
-			a.installAuthHandler(tab, view, "")
-			view.Page().OnDidFinishLoad(func() {
-				select {
-				case done <- struct{}{}:
-				default:
-				}
+			var tab *browserTab
+			mygo.RunOnMain(func() {
+				tab = a.tabs.add(view)
+				a.watchTabView(tab, view)
+				a.installAuthHandler(tab, view, "")
+				view.Page().OnDidFinishLoad(func() {
+					select {
+					case done <- struct{}{}:
+					default:
+					}
+				})
+				a.win.Show()
+				a.startNavigation(tab, mainServer.URL+"/", false)
 			})
-			a.win.Show()
-			mygo.RunOnMain(func() { a.startNavigation(tab, mainServer.URL+"/", false) })
 			select {
 			case <-done:
 			case <-time.After(10 * time.Second):
@@ -391,17 +400,20 @@ func TestAuthDialogFromLoadedPage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tab := a.tabs.add(view)
-			a.watchTabView(tab, view)
-			a.installAuthHandler(tab, view, "")
-			view.Page().OnDidFinishLoad(func() {
-				select {
-				case loaded <- struct{}{}:
-				default:
-				}
+			var tab *browserTab
+			mygo.RunOnMain(func() {
+				tab = a.tabs.add(view)
+				a.watchTabView(tab, view)
+				a.installAuthHandler(tab, view, "")
+				view.Page().OnDidFinishLoad(func() {
+					select {
+					case loaded <- struct{}{}:
+					default:
+					}
+				})
+				a.win.Show()
+				a.startNavigation(tab, mainServer.URL+"/ordinary", false)
 			})
-			a.win.Show()
-			mygo.RunOnMain(func() { a.startNavigation(tab, mainServer.URL+"/ordinary", false) })
 			select {
 			case <-loaded:
 			case <-time.After(10 * time.Second):

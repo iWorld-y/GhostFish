@@ -91,25 +91,38 @@ func start(target string) {
 	rt.initMainShell(state)
 }
 
+type viewRenderer interface {
+	View()
+}
+
+func simpleMainView(contentSig *ui.Signal[viewRenderer]) func() {
+	return func() {
+		ui.Dynamic(func() {
+			if v := contentSig.Get(); v != nil {
+				v.View()
+			}
+		})
+	}
+}
+
 // startWithoutAppLock 保留 Windows 和 Linux 的原有启动与运行行为。
 func startWithoutAppLock(target string) {
 	path := stateFilePath()
 	state := cfg.LoadState(path, false)
-	var pages *browser.Browser
+	pagesSig := ui.NewSignal[viewRenderer](nil)
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title: "GhostFish", Hidden: true, Width: 960, Height: 720, StateKey: "main", AlwaysOnTop: true,
 		Opacity: state.Opacity, BackgroundColor: "light-dark(#f5f5f7, #1e1e1e)", TitleBarStyle: mygo.TitleBarHidden,
-		Content: ui.View(func(c *ui.Context) {
-			pages.View(c)
-		}),
+		Content: ui.View(simpleMainView(pagesSig)),
 	})
 	controls := desktop.New(win, state, path)
-	pages = browser.New(win, nil)
+	pages := browser.New(win, nil)
 	if err := pages.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "ghostfish: 创建标签页失败：%v\n", err)
 		win.Close()
 		return
 	}
+	pagesSig.Set(pages)
 	trayErr := controls.Start()
 	pages.LoadStartup(target)
 	controls.ShowStartup()
@@ -222,6 +235,69 @@ type darwinRuntime struct {
 	trayErr              error
 	startupFinished      bool
 	pendingTemporaryShow bool
+
+	showUnlockSig *ui.Signal[bool]
+	pagesSig      *ui.Signal[viewRenderer]
+	dialogSig     *ui.Signal[viewRenderer]
+}
+
+func (r *darwinRuntime) pagesRenderer() viewRenderer {
+	if r.pages == nil {
+		return nil
+	}
+	return r.pages
+}
+
+func (r *darwinRuntime) dialogRenderer() viewRenderer {
+	if r.dialog == nil {
+		return nil
+	}
+	return r.dialog
+}
+
+func (r *darwinRuntime) ensureViewSignals() {
+	if r.showUnlockSig == nil {
+		r.showUnlockSig = ui.NewSignal(r.showingUnlock())
+	}
+	if r.pagesSig == nil {
+		r.pagesSig = ui.NewSignal[viewRenderer](r.pagesRenderer())
+	}
+	if r.dialogSig == nil {
+		r.dialogSig = ui.NewSignal[viewRenderer](r.dialogRenderer())
+	}
+}
+
+func (r *darwinRuntime) syncMainView() {
+	r.ensureViewSignals()
+	if r.pages != nil {
+		r.pagesSig.Set(r.pages)
+	} else {
+		r.pagesSig.Set(nil)
+	}
+	if r.dialog != nil {
+		r.dialogSig.Set(r.dialog)
+	} else {
+		r.dialogSig.Set(nil)
+	}
+	r.showUnlockSig.Set(r.showingUnlock())
+}
+
+func (r *darwinRuntime) mainView() {
+	r.ensureViewSignals()
+	ui.Show(r.showUnlockSig, func() {
+		r.session.UnlockController().View()
+	}, func() {
+		ui.Dynamic(func() {
+			if b := r.pagesSig.Get(); b != nil {
+				b.View()
+			}
+		})
+		ui.Dynamic(func() {
+			if d := r.dialogSig.Get(); d != nil {
+				d.View()
+			}
+		})
+	})
 }
 
 // initMainShell 创建唯一的主窗口外壳（初始隐藏）并提前接通托盘与窗口快捷键。
@@ -231,21 +307,11 @@ func (r *darwinRuntime) initMainShell(state cfg.State) {
 		defaults := cfg.DefaultSettings()
 		state.Settings = &defaults
 	}
+	r.ensureViewSignals()
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title: "GhostFish", Hidden: true, Width: 960, Height: 720, StateKey: "main", AlwaysOnTop: true,
 		Opacity: state.Opacity, BackgroundColor: "light-dark(#f5f5f7, #1e1e1e)", TitleBarStyle: mygo.TitleBarHidden,
-		Content: ui.View(func(c *ui.Context) {
-			if r.showingUnlock() {
-				r.session.UnlockController().View(c)
-				return
-			}
-			if r.pages != nil {
-				r.pages.View(c)
-			}
-			if r.dialog != nil {
-				r.dialog.View(c)
-			}
-		}),
+		Content: ui.View(r.mainView),
 	})
 	controls := desktop.New(win, state, r.statePath)
 	controls.SetAppLockHooks(r.lockMgr, r.session.HandleQuickLock, r.session.RequestShowUnlock)
@@ -277,7 +343,13 @@ func (r *darwinRuntime) initMainShell(state cfg.State) {
 }
 
 func (r *darwinRuntime) showingUnlock() bool {
-	return r.lockMgr.IsLocked() || r.session.IsUnlockActive() || r.pages == nil
+	if r.lockMgr != nil && r.lockMgr.IsLocked() {
+		return true
+	}
+	if r.session != nil && r.session.IsUnlockActive() {
+		return true
+	}
+	return r.pages == nil
 }
 
 func (r *darwinRuntime) finishStartupOnce() {
@@ -303,7 +375,6 @@ func (r *darwinRuntime) StartMain(target string) error {
 	win := r.mainWin
 	dialog := settings.New(r.controls)
 	pages := browser.New(win, dialog.Open)
-	pages.SetLibrary(r.libMgr)
 	// 使用非阻塞 win.Update 投递主线程 UI 回调，避免 OnWillQuit 调用 libWorker.close() 时与主线程互等。
 	dispatchLibraryMain := func(fn func()) {
 		if fn == nil || r.libWorker.isClosed() {
@@ -317,9 +388,9 @@ func (r *darwinRuntime) StartMain(target string) error {
 		})
 	}
 	pages.SetLibraryRunner(r.libWorker.enqueue, dispatchLibraryMain)
-	scheduleInitialLibraryReload(r.libWorker, r.libMgr, func() {
-		win.Invalidate()
-	})
+	pages.SetLibrary(r.libMgr)
+	// ReloadForSnapshot 更新内存后会通过 lib.notifyChange -> SetOnChange -> dispatchLibraryMain 刷新界面信号。
+	scheduleInitialLibraryReload(r.libWorker, r.libMgr, nil)
 	if err := pages.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "ghostfish: 创建标签页失败：%v\n", err)
 		win.Close()
@@ -327,13 +398,13 @@ func (r *darwinRuntime) StartMain(target string) error {
 	}
 	r.dialog = dialog
 	r.pages = pages
+	r.syncMainView()
 
 	pages.LoadStartup(target)
 	// 先结束任何临时 100% 解锁显示并恢复保存的不透明度，再切换主窗口进入浏览界面。
 	r.controls.UnlockColdStart()
 	pages.FocusAddress()
 	r.finishStartupOnce()
-	win.Invalidate()
 	return nil
 }
 
@@ -352,6 +423,7 @@ func (r *darwinRuntime) LockMain() {
 	if r.controls != nil {
 		r.controls.LockForAppLock()
 	}
+	r.syncMainView()
 }
 
 func (r *darwinRuntime) UnlockMain(showMain bool) {
@@ -362,11 +434,9 @@ func (r *darwinRuntime) UnlockMain(showMain bool) {
 	if r.pages != nil {
 		r.pages.UnlockSession()
 	}
+	r.syncMainView()
 	if r.controls != nil {
 		r.controls.UnlockForAppLock(showMain)
-	}
-	if r.mainWin != nil && !r.mainWin.IsDestroyed() {
-		r.mainWin.Invalidate()
 	}
 }
 
@@ -392,26 +462,23 @@ func (r *darwinRuntime) SyncAppLockDisabled() {
 func (r *darwinRuntime) ShowUnlock(_ *UnlockViewController, _ bool, _ func()) {
 	temporary := r.pendingTemporaryShow
 	r.pendingTemporaryShow = false
+	r.syncMainView()
 	if r.controls != nil {
 		r.controls.ShowLockedWindow(temporary)
 	}
 	r.finishStartupOnce()
-	if r.mainWin != nil && !r.mainWin.IsDestroyed() {
-		r.mainWin.Invalidate()
-	}
 }
 
 func (r *darwinRuntime) InvalidateUnlock() {
-	if r.mainWin != nil && !r.mainWin.IsDestroyed() {
-		r.mainWin.Invalidate()
+	if r.session != nil {
+		r.session.UnlockController().Sync()
 	}
+	r.syncMainView()
 }
 
 // CloseUnlock 在单主窗模式下只刷新内容切换回浏览界面，绝不关闭主窗口。
 func (r *darwinRuntime) CloseUnlock() {
-	if r.mainWin != nil && !r.mainWin.IsDestroyed() {
-		r.mainWin.Invalidate()
-	}
+	r.syncMainView()
 }
 
 func (r *darwinRuntime) Quit() {

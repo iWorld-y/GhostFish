@@ -6,6 +6,7 @@ import (
 
 	cfg "ghostfish/internal/config"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -54,6 +55,7 @@ func TestSettingsDialogValidationAndCancel(t *testing.T) {
 	a := settingsTestApp(t)
 	tester := ui.NewTester(a.dialog.View, 640, 600)
 	a.dialog.Min = "101"
+	a.dialog.SyncUI()
 	tester.Frame()
 	if err := tester.Click("保存"); err != nil {
 		t.Fatal(err)
@@ -120,10 +122,11 @@ func TestClosingSettingsWithEscapeRestoresClickThrough(t *testing.T) {
 	if a.ignoringMouse {
 		t.Fatal("settings dialog must be clickable")
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.dialog.View(c) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.dialog.View() })
 	}, 640, 720)
 	a.dialog.Min = "30"
+	a.dialog.SyncUI()
 	tester.Key(0, ui.KeyEscape)
 	if a.settingsOpen {
 		t.Fatal("Escape should close the settings dialog")

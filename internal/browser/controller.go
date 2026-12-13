@@ -8,6 +8,7 @@ import (
 	"ghostfish/internal/library"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 // mediaController 抽象原生 WebView 的媒体暂停与恢复，便于隔离单元测试。
@@ -33,11 +34,212 @@ type Browser struct {
 	dispatchLibraryMain           func(func())
 	locked                        atomic.Bool
 	lockGeneration                atomic.Uint64
+
+	signalsInit         bool
+	lockedSig           *ui.Signal[bool]
+	focusAddressSeqSig  *ui.Signal[uint64]
+	revealActiveSeqSig  *ui.Signal[uint64]
+	starNoticeSig       *ui.Signal[string]
+	historyEnabledSig   *ui.Signal[bool]
+	bookmarksEnabledSig *ui.Signal[bool]
+	historyEntriesSig   *ui.Signal[[]library.HistoryEntry]
+	historyErrSig       *ui.Signal[string]
+	bookmarkEntriesSig  *ui.Signal[[]library.BookmarkEntry]
+	bookmarkErrSig      *ui.Signal[string]
+	libraryVersionSig   *ui.Signal[uint64]
 }
 
 // New 将浏览器连接到主窗口，并接收设置入口动作。
 func New(win *mygo.Window, openSettings func()) *Browser {
 	return &Browser{win: win, openSettings: openSettings, media: defaultMediaController()}
+}
+
+func (a *Browser) ensureSignals() {
+	if a.signalsInit {
+		return
+	}
+	a.signalsInit = true
+	a.tabs.ensureSignals()
+	a.libraryPanel.ensureSignals()
+	a.lockedSig = ui.NewSignal(a.locked.Load())
+	var focusSeq uint64
+	if a.focusAddress {
+		focusSeq = 1
+	}
+	a.focusAddressSeqSig = ui.NewSignal(focusSeq)
+	var revealSeq uint64
+	if a.revealActiveTab {
+		revealSeq = 1
+	}
+	a.revealActiveSeqSig = ui.NewSignal(revealSeq)
+	a.starNoticeSig = ui.NewSignal(a.starNotice)
+
+	histOn, bookOn := false, false
+	var histEntries []library.HistoryEntry
+	var histErr string
+	var bookEntries []library.BookmarkEntry
+	var bookErr string
+	if a.library != nil && !a.locked.Load() {
+		histOn = a.library.HistoryEnabled()
+		bookOn = a.library.BookmarksEnabled()
+		if histOn {
+			if entries, err := a.library.HistoryEntries(); err != nil {
+				histErr = err.Error()
+			} else {
+				histEntries = entries
+			}
+		}
+		if bookOn {
+			if entries, err := a.library.BookmarkEntries(); err != nil {
+				bookErr = err.Error()
+			} else {
+				bookEntries = entries
+			}
+		}
+	}
+	a.historyEnabledSig = ui.NewSignal(histOn)
+	a.bookmarksEnabledSig = ui.NewSignal(bookOn)
+	a.historyEntriesSig = ui.NewSignalFunc(histEntries, nil)
+	a.historyErrSig = ui.NewSignal(histErr)
+	a.bookmarkEntriesSig = ui.NewSignalFunc(bookEntries, nil)
+	a.bookmarkErrSig = ui.NewSignal(bookErr)
+	a.libraryVersionSig = ui.NewSignal(uint64(0))
+}
+
+func (a *Browser) lockedSignal() *ui.Signal[bool] {
+	a.ensureSignals()
+	return a.lockedSig
+}
+
+func (a *Browser) focusAddressSeqSignal() *ui.Signal[uint64] {
+	a.ensureSignals()
+	return a.focusAddressSeqSig
+}
+
+func (a *Browser) revealActiveSeqSignal() *ui.Signal[uint64] {
+	a.ensureSignals()
+	return a.revealActiveSeqSig
+}
+
+func (a *Browser) starNoticeSignal() *ui.Signal[string] {
+	a.ensureSignals()
+	return a.starNoticeSig
+}
+
+func (a *Browser) historyEnabledSignal() *ui.Signal[bool] {
+	a.ensureSignals()
+	return a.historyEnabledSig
+}
+
+func (a *Browser) bookmarksEnabledSignal() *ui.Signal[bool] {
+	a.ensureSignals()
+	return a.bookmarksEnabledSig
+}
+
+func (a *Browser) historyEntriesSignal() *ui.Signal[[]library.HistoryEntry] {
+	a.ensureSignals()
+	return a.historyEntriesSig
+}
+
+func (a *Browser) historyErrSignal() *ui.Signal[string] {
+	a.ensureSignals()
+	return a.historyErrSig
+}
+
+func (a *Browser) bookmarkEntriesSignal() *ui.Signal[[]library.BookmarkEntry] {
+	a.ensureSignals()
+	return a.bookmarkEntriesSig
+}
+
+func (a *Browser) bookmarkErrSignal() *ui.Signal[string] {
+	a.ensureSignals()
+	return a.bookmarkErrSig
+}
+
+func (a *Browser) libraryVersionSignal() *ui.Signal[uint64] {
+	a.ensureSignals()
+	return a.libraryVersionSig
+}
+
+func (a *Browser) requestFocusAddress() {
+	a.focusAddress = true
+	if a.signalsInit {
+		a.focusAddressSeqSig.Set(a.focusAddressSeqSig.Peek() + 1)
+	}
+}
+
+func (a *Browser) requestRevealActiveTab() {
+	a.revealActiveTab = true
+	if a.signalsInit {
+		a.revealActiveSeqSig.Set(a.revealActiveSeqSig.Peek() + 1)
+	}
+}
+
+func (a *Browser) setStarNotice(msg string) {
+	a.starNotice = msg
+	if a.signalsInit {
+		a.starNoticeSig.Set(msg)
+	}
+}
+
+// clearLibrarySignals 锁定或清理时清空界面保留的全部明文记录信号。
+func (a *Browser) clearLibrarySignals() {
+	if !a.signalsInit {
+		return
+	}
+	a.historyEnabledSig.Set(false)
+	a.bookmarksEnabledSig.Set(false)
+	a.historyEntriesSig.Set(nil)
+	a.historyErrSig.Set("")
+	a.bookmarkEntriesSig.Set(nil)
+	a.bookmarkErrSig.Set("")
+	a.libraryVersionSig.Set(a.libraryVersionSig.Peek() + 1)
+}
+
+// RefreshLibrary 必须在主线程调用：在未锁定时将最新开关和解密记录同步到界面信号；
+// 锁定期间直接清空明文信号，确保过期回调无法恢复列表。
+func (a *Browser) RefreshLibrary() {
+	if !a.signalsInit {
+		return
+	}
+	if a.locked.Load() || a.library == nil {
+		a.clearLibrarySignals()
+		return
+	}
+	histOn := a.library.HistoryEnabled()
+	bookOn := a.library.BookmarksEnabled()
+	a.historyEnabledSig.Set(histOn)
+	a.bookmarksEnabledSig.Set(bookOn)
+	if histOn {
+		if entries, err := a.library.HistoryEntries(); err != nil {
+			a.historyEntriesSig.Set(nil)
+			a.historyErrSig.Set(err.Error())
+		} else {
+			a.historyEntriesSig.Set(entries)
+			a.historyErrSig.Set("")
+		}
+	} else {
+		a.historyEntriesSig.Set(nil)
+		a.historyErrSig.Set("")
+	}
+	if bookOn {
+		if entries, err := a.library.BookmarkEntries(); err != nil {
+			a.bookmarkEntriesSig.Set(nil)
+			a.bookmarkErrSig.Set(err.Error())
+		} else {
+			a.bookmarkEntriesSig.Set(entries)
+			a.bookmarkErrSig.Set("")
+		}
+	} else {
+		a.bookmarkEntriesSig.Set(nil)
+		a.bookmarkErrSig.Set("")
+	}
+	a.libraryVersionSig.Set(a.libraryVersionSig.Peek() + 1)
+	if !histOn && !bookOn && a.libraryPanel.open {
+		a.closeLibraryPanel()
+	} else if a.libraryPanel.open {
+		a.syncLibraryActiveTab()
+	}
 }
 
 // SetLibraryRunner 配置记录读写使用的后台串行执行器与主线程回调调度器，避免在 UI 线程等待钥匙串或磁盘 I/O。
@@ -62,16 +264,17 @@ func (a *Browser) dispatchLibMain(fn func()) {
 	fn()
 }
 
-// SetLibrary 接入历史记录与收藏夹管理器，并在记录变更时以非阻塞方式刷新界面。
+// SetLibrary 接入历史记录与收藏夹管理器，并在记录变更时投递到主线程更新界面信号。
 func (a *Browser) SetLibrary(lib *library.Manager) {
 	a.library = lib
 	if lib != nil {
 		lib.SetOnChange(func() {
-			if a.win != nil {
-				a.win.Invalidate()
-			}
+			a.dispatchLibMain(func() {
+				a.RefreshLibrary()
+			})
 		})
 	}
+	a.RefreshLibrary()
 }
 
 // LockSession 在应用锁定时暂停全部标签媒体、停止轮询、关闭列表面板，并取消待处理的导航与网站认证。
@@ -80,7 +283,8 @@ func (a *Browser) LockSession() {
 	a.lockGeneration.Add(1)
 	a.stopAddressPolling()
 	a.closeLibraryPanel()
-	a.starNotice = ""
+	a.setStarNotice("")
+	a.clearLibrarySignals()
 	for _, tab := range a.tabs.items {
 		a.cancelTabAuth(tab)
 		tab.beginNavigation()
@@ -91,8 +295,8 @@ func (a *Browser) LockSession() {
 		}
 	}
 	a.pauseAllMedia()
-	if a.win != nil {
-		a.win.Invalidate()
+	if a.signalsInit {
+		a.lockedSig.Set(true)
 	}
 }
 
@@ -103,9 +307,10 @@ func (a *Browser) UnlockSession() {
 	if a.win != nil && a.win.IsVisible() {
 		a.startAddressPolling()
 	}
-	if a.win != nil {
-		a.win.Invalidate()
+	if a.signalsInit {
+		a.lockedSig.Set(false)
 	}
+	a.RefreshLibrary()
 }
 
 // ResetToBlank 在忘记密码确认重置后丢弃所有旧标签页，重新打开一个空白标签页。
@@ -114,17 +319,21 @@ func (a *Browser) ResetToBlank() error {
 	a.lockGeneration.Add(1)
 	a.stopAddressPolling()
 	a.closeLibraryPanel()
-	a.starNotice = ""
+	a.setStarNotice("")
+	a.clearLibrarySignals()
 	for _, tab := range a.tabs.items {
 		a.cancelTabAuth(tab)
 		tab.beginNavigation()
 		if tab.view != nil {
 			view := tab.view
-			tab.view = nil
+			tab.setView(nil)
 			view.Destroy()
 		}
 	}
-	a.tabs = tabSet{}
+	a.tabs.reset()
+	if a.signalsInit {
+		a.lockedSig.Set(false)
+	}
 	if a.win != nil {
 		if _, err := a.createTab(); err != nil {
 			return err
@@ -173,8 +382,7 @@ func (a *Browser) FocusAddress() {
 	if tab := a.tabs.active; tab != nil && tab.showsAddress() {
 		mygo.App.Focus()
 		a.win.Focus()
-		a.focusAddress = true
-		a.win.Invalidate()
+		a.requestFocusAddress()
 	}
 }
 

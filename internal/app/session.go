@@ -109,10 +109,12 @@ func (s *Session) HandleUnlockHidden() {
 	s.unlockAttempt++
 	s.unlockCtrl.Busy = false
 	if s.hasStartupError || s.lockMgr.NeedsResetCompletion() {
+		s.unlockCtrl.Sync()
 		return
 	}
 	s.lockMgr.CancelVerify()
 	s.unlockCtrl.ClearPassword()
+	s.unlockCtrl.Sync()
 }
 
 // HandleUnlockClosed 在锁定期间用户关闭主窗口时取消待验证请求并退出应用。
@@ -131,6 +133,7 @@ func (s *Session) HandleUnlockClosed() {
 		s.lockMgr.CancelVerify()
 		s.unlockCtrl.ClearPassword()
 	}
+	s.unlockCtrl.Sync()
 	s.quit()
 }
 
@@ -295,6 +298,7 @@ func (s *Session) lockRunning() {
 	if !s.hasStartupError && !s.lockMgr.NeedsResetCompletion() {
 		s.unlockCtrl.ClearPassword()
 	}
+	s.unlockCtrl.Sync()
 	s.unlockShown = false
 	s.mainHost.CloseSettings()
 	s.mainHost.LockMain()
@@ -307,6 +311,7 @@ func (s *Session) presentUnlock(status applock.StartupStatus) {
 		s.unlockCtrl.ConfirmingReset = true
 		s.unlockCtrl.NeedsResetCompletion = true
 		s.unlockCtrl.ClearPassword()
+		s.unlockCtrl.Sync()
 	} else if !s.unlockShown {
 		s.unlockCtrl.Prepare(status)
 	} else {
@@ -317,6 +322,7 @@ func (s *Session) presentUnlock(status applock.StartupStatus) {
 		if status.Message != "" && !s.unlockCtrl.Busy {
 			s.unlockCtrl.StatusText = status.Message
 		}
+		s.unlockCtrl.Sync()
 	}
 	s.unlockShown = true
 	coldStart := !s.mainStarted
@@ -333,6 +339,7 @@ func (s *Session) presentUnlock(status applock.StartupStatus) {
 		s.lockMgr.CancelVerify()
 		s.unlockCtrl.Busy = false
 		s.unlockCtrl.ClearPassword()
+		s.unlockCtrl.Sync()
 		s.unlockShown = false
 		// 启动前关闭解锁界面，或运行中缺失托盘和显示快捷键时关闭解锁界面，均直接退出应用，
 		// 避免既绕过验证又留下永久无法恢复的后台进程。
@@ -348,6 +355,7 @@ func (s *Session) retryStartupCheck() {
 	}
 	s.unlockCtrl.Busy = true
 	s.unlockCtrl.ErrorText = ""
+	s.unlockCtrl.Sync()
 	s.unlockAttempt++
 	attempt := s.unlockAttempt
 	s.unlockHost.InvalidateUnlock()
@@ -364,6 +372,7 @@ func (s *Session) retryStartupCheck() {
 				if !s.mainStarted {
 					if err := s.bootMainWindow(s.consumePendingTarget()); err != nil {
 						s.unlockCtrl.ErrorText = fmt.Sprintf("启动浏览窗口失败：%v", err)
+						s.unlockCtrl.Sync()
 						s.unlockHost.InvalidateUnlock()
 						return
 					}
@@ -382,6 +391,7 @@ func (s *Session) retryStartupCheck() {
 func (s *Session) submitUnlock(password string) {
 	if s.resetRunning {
 		s.unlockCtrl.Busy = false
+		s.unlockCtrl.Sync()
 		return
 	}
 	// 在主线程提交时先分配绑定令牌：即使后台任务尚未启动，关闭窗口/锁定也会立即使该令牌失效。
@@ -390,6 +400,7 @@ func (s *Session) submitUnlock(password string) {
 		s.unlockCtrl.Busy = false
 		s.unlockCtrl.ErrorText = beginErr.Error()
 		s.unlockCtrl.focusPassword = true
+		s.unlockCtrl.Sync()
 		s.unlockHost.InvalidateUnlock()
 		return
 	}
@@ -413,6 +424,7 @@ func (s *Session) submitUnlock(password string) {
 					s.unlockCtrl.ErrorText = verifyErr.Error()
 				}
 				s.unlockCtrl.focusPassword = true
+				s.unlockCtrl.Sync()
 				s.unlockHost.InvalidateUnlock()
 				return
 			}
@@ -420,6 +432,7 @@ func (s *Session) submitUnlock(password string) {
 			if _, commitErr := s.lockMgr.CommitVerify(verified); commitErr != nil {
 				s.unlockCtrl.ErrorText = "应用已重新锁定，请再次验证。"
 				s.unlockCtrl.focusPassword = true
+				s.unlockCtrl.Sync()
 				s.unlockHost.InvalidateUnlock()
 				return
 			}
@@ -427,6 +440,7 @@ func (s *Session) submitUnlock(password string) {
 				// 冷启动先创建并显示主窗口，再关闭解锁窗口，避免触发关闭最后一个窗口即退出。
 				if err := s.bootMainWindow(s.consumePendingTarget()); err != nil {
 					s.unlockCtrl.ErrorText = fmt.Sprintf("创建浏览窗口失败：%v", err)
+					s.unlockCtrl.Sync()
 					s.unlockHost.InvalidateUnlock()
 					return
 				}
@@ -451,6 +465,7 @@ func (s *Session) confirmReset() {
 	s.lockMgr.CancelVerify()
 	s.unlockCtrl.Busy = true
 	s.unlockCtrl.ConfirmingReset = true
+	s.unlockCtrl.Sync()
 	s.unlockHost.InvalidateUnlock()
 
 	s.unlockHost.RunBackground(func() {
@@ -470,6 +485,7 @@ func (s *Session) confirmReset() {
 				s.unlockCtrl.NeedsResetCompletion = true
 				s.unlockCtrl.ConfirmingReset = true
 				s.unlockCtrl.ErrorText = fmt.Sprintf("重置未完成：%v。请解决后点击“继续清理并重置”。", err)
+				s.unlockCtrl.Sync()
 				if s.unlockShown {
 					s.unlockHost.InvalidateUnlock()
 				}
@@ -491,12 +507,15 @@ func (s *Session) confirmReset() {
 					// 冷启动重置期间用户关闭、隐藏了主窗或休眠：不自动展示主窗口。
 					if s.unlockShown {
 						s.closeUnlock()
+					} else {
+						s.unlockCtrl.Sync()
 					}
 					s.quit()
 					return
 				}
 				if err := s.bootMainWindow(""); err != nil {
 					s.unlockCtrl.ErrorText = fmt.Sprintf("创建浏览窗口失败：%v", err)
+					s.unlockCtrl.Sync()
 					s.unlockHost.InvalidateUnlock()
 					return
 				}
@@ -507,6 +526,7 @@ func (s *Session) confirmReset() {
 			s.mainHost.SyncAppLockDisabled()
 			if err := s.mainHost.ResetMainToBlank(); err != nil {
 				s.unlockCtrl.ErrorText = fmt.Sprintf("重置标签页失败：%v", err)
+				s.unlockCtrl.Sync()
 				if s.unlockShown {
 					s.unlockHost.InvalidateUnlock()
 				}
@@ -516,6 +536,8 @@ func (s *Session) confirmReset() {
 			s.mainHost.UnlockMain(shouldShow && !quitAfter)
 			if s.unlockShown {
 				s.closeUnlock()
+			} else {
+				s.unlockCtrl.Sync()
 			}
 			if quitAfter || (!shouldShow && !s.mainHost.HasDisplayEntry()) {
 				s.quit()
@@ -559,6 +581,7 @@ func (s *Session) closeUnlock() {
 	s.unlockAttempt++
 	s.unlockCtrl.Busy = false
 	s.unlockCtrl.ClearPassword()
+	s.unlockCtrl.Sync()
 	s.unlockShown = false
 	s.unlockHost.CloseUnlock()
 }

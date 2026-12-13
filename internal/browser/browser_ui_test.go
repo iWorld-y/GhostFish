@@ -3,8 +3,15 @@ package browser
 import (
 	"context"
 	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"ghostfish/internal/auth"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,10 +20,10 @@ func TestNewTabAddressBarFocusAndBlur(t *testing.T) {
 	tab := a.tabs.add(nil)
 	tab.url = "https://example.com/start"
 	tab.input = tab.url
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.addressBar(c, tab)
-			ui.Button(c, "其他控件")
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.addressBar(tab)
+			ui.Button("其他控件")
 		})
 	}, 640, 120)
 	if !tester.Focused("地址栏") {
@@ -40,10 +47,10 @@ func TestBrowserHeaderReservesWindowControls(t *testing.T) {
 		tab := a.tabs.add(nil)
 		tab.title = title
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.tabBar(c)
-			a.addressBar(c, a.tabs.active)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.tabBar()
+			a.addressBar(a.tabs.active)
 		})
 	}, 360, 120)
 	tester.SetTitleBar(ui.TitleBar{Height: 36, Left: 78})
@@ -65,7 +72,7 @@ func TestNewTabButtonFollowsTabs(t *testing.T) {
 	var a Browser
 	tab := a.tabs.add(nil)
 	tab.title = "标签页"
-	tester := ui.NewTester(func(c *ui.Context) { a.tabBar(c) }, 960, 40)
+	tester := ui.NewTester(func() { a.tabBar() }, 960, 40)
 	tester.SetTitleBar(ui.TitleBar{Height: 36, Left: 78})
 	closeButton, ok := tester.Find("关闭标签页")
 	if !ok {
@@ -86,13 +93,13 @@ func TestTabBarKeepsNewTabButtonWhenTabsOverflow(t *testing.T) {
 		tab := a.tabs.add(nil)
 		tab.title = fmt.Sprintf("Tab %02d", i)
 	}
-	tester := ui.NewTester(func(c *ui.Context) { a.tabBar(c) }, 360, 40)
+	tester := ui.NewTester(func() { a.tabBar() }, 360, 40)
 	tester.SetTitleBar(ui.TitleBar{Height: 36, Left: 78})
 	plus, ok := tester.Find("新建标签页")
 	if !ok || plus.W <= 0 || plus.X < 78 || plus.X+plus.W > 360-32 {
 		t.Fatalf("new tab button and drag area should remain visible: %+v, found %v", plus, ok)
 	}
-	tester.Scroll(120, 18, 1500, 0)
+	tester.Scroll(ui.Point{X: 120, Y: 18}, 1500, 0)
 	last, ok := tester.Find("Tab 11")
 	if !ok || last.X < 78 || last.X+last.W > plus.X {
 		t.Fatalf("last tab should be reachable by scrolling: last=%+v, found=%v, plus=%+v", last, ok, plus)
@@ -105,9 +112,9 @@ func TestNewActiveTabIsRevealedWhenTabsOverflow(t *testing.T) {
 		tab := a.tabs.add(nil)
 		tab.title = fmt.Sprintf("Tab %02d", i)
 	}
-	tester := ui.NewTester(func(c *ui.Context) { a.tabBar(c) }, 360, 40)
+	tester := ui.NewTester(func() { a.tabBar() }, 360, 40)
 	tester.SetTitleBar(ui.TitleBar{Height: 36, Left: 78})
-	a.revealActiveTab = true
+	a.requestRevealActiveTab()
 	tester.Frame()
 	plus, _ := tester.Find("新建标签页")
 	last, ok := tester.Find("Tab 11")
@@ -125,7 +132,7 @@ func TestOnlySelectedTabShowsCloseButton(t *testing.T) {
 	third := a.tabs.add(nil)
 	third.title = "Tab 3"
 	a.tabs.selectTab(second)
-	tester := ui.NewTester(func(c *ui.Context) { a.tabBar(c) }, 800, 40)
+	tester := ui.NewTester(func() { a.tabBar() }, 800, 40)
 	tester.SetTitleBar(ui.TitleBar{Height: 36, Left: 78})
 	assertCloseInside := func(tabTitle, nextTitle string) {
 		t.Helper()
@@ -160,8 +167,8 @@ func TestSelectedTabConnectsToContentAtBaseline(t *testing.T) {
 				tab.title = title
 			}
 			a.tabs.selectTab(a.tabs.items[1])
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Background(c.Theme().Background).Children(func() { a.tabBar(c) })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() { a.tabBar() })
 			}, 800, 60)
 			tester.SetTitleBar(ui.TitleBar{Height: 36, Left: 78})
 			tester.SetDark(dark)
@@ -214,8 +221,8 @@ func TestSelectedTabTitleHasVisibleContrast(t *testing.T) {
 				tab.title = title
 			}
 			a.tabs.selectTab(a.tabs.items[1])
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Background(c.Theme().Background).Children(func() { a.tabBar(c) })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() { a.tabBar() })
 			}, 800, 60)
 			tester.SetTitleBar(ui.TitleBar{Height: 36, Left: 78})
 			tester.SetDark(dark)
@@ -299,11 +306,242 @@ func TestAuthFormInputAndScrollingAreIsolated(t *testing.T) {
 	if first.authPrompt.username != "first" || second.authPrompt.username != "second" {
 		t.Fatalf("输入不应跨标签共享：%q %q", first.authPrompt.username, second.authPrompt.username)
 	}
-	tester.Scroll(160, 160, 0, 1000)
+	tester.Scroll(ui.Point{X: 160, Y: 160}, 0, 1000)
 	if err := tester.Click("取消"); err != nil {
 		t.Fatalf("窄窗口滚动后应可取消：%v", err)
 	}
 	if first.authPrompt != nil {
 		t.Fatal("取消未清除认证")
 	}
+}
+
+func assertBrowserSignalGraphClean(t *testing.T, tester *ui.Tester) {
+	t.Helper()
+	if u := tester.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if se := tester.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects detected: %v", se)
+	}
+	if ow := tester.OwnedWrites(); len(ow) > 0 {
+		t.Fatalf("owned writes detected: %v", ow)
+	}
+}
+
+func TestBrowserContinuousTabLifecycleFocusAndViewOwnership(t *testing.T) {
+	a := &Browser{
+		focusAddress: true,
+		media:        &fakeMediaController{},
+	}
+
+	// 1. 同一视图从未就绪（nil）过渡到就绪并显示空白标签地址栏。
+	readySig := ui.NewSignal[*Browser](nil)
+	tester := ui.NewTester(func() {
+		ui.Dynamic(func() {
+			if b := readySig.Get(); b != nil {
+				b.View()
+			}
+		})
+	}, 800, 500)
+	if _, ok := tester.Find("地址栏"); ok {
+		t.Fatal("未就绪时不应显示地址栏")
+	}
+
+	tab1 := a.tabs.add(nil)
+	readySig.Set(a)
+	tester.Frame()
+	if !tester.Focused("地址栏") || !tester.HasText("新标签页") {
+		t.Fatalf("就绪后应显示空白标签地址栏并聚焦：focused=%v texts=%v", tester.Focused("地址栏"), tester.Texts())
+	}
+
+	// 2. 输入草稿期间收到标题更新：标题更新但不能抢走输入焦点或清空草稿。
+	tester.Type("example.com/start")
+	a.handleTitleUpdated(tab1, nil, "加载中标题")
+	tester.Frame()
+	if !tester.HasText("加载中标题") || !tester.Focused("地址栏") || tab1.input != "example.com/start" {
+		t.Fatalf("标题更新不得抢走焦点或丢草稿：focused=%v input=%q texts=%v", tester.Focused("地址栏"), tab1.input, tester.Texts())
+	}
+
+	// 3. 首次加载失败 -> 恢复网址与错误提示并重新聚焦；修改后重试成功 -> 地址栏隐藏。
+	tab1.startPageLoad("https://example.com/fail", false)
+	a.handleDidFailLoad(tab1, nil, "载入网址失败：timeout")
+	tester.Frame()
+	if !tester.HasText("载入网址失败：timeout") || !tester.Focused("地址栏") || tab1.input != "https://example.com/fail" {
+		t.Fatalf("首次加载失败应恢复输入与错误并聚焦：focused=%v input=%q texts=%v", tester.Focused("地址栏"), tab1.input, tester.Texts())
+	}
+	tab1.startPageLoad("https://example.com/ok", false)
+	a.handleDidNavigate(tab1, nil, "https://example.com/ok")
+	a.handleDidFinishLoad(tab1, nil, "https://example.com/ok")
+	a.handleTitleUpdated(tab1, nil, "Page One")
+	tester.Frame()
+	if _, ok := tester.Find("地址栏"); ok {
+		t.Fatal("加载成功后地址栏应隐藏")
+	}
+	if !tester.HasText("Page One") || tester.HasText("载入网址失败：timeout") {
+		t.Fatalf("加载成功后应显示新标题并清除错误：%v", tester.Texts())
+	}
+
+	// 4. 新建标签2并连续切换、输入隔离、关闭标签。
+	tab2 := a.tabs.add(nil)
+	a.requestFocusAddress()
+	tester.Frame()
+	if !tester.Focused("地址栏") {
+		t.Fatal("新空白标签应聚焦地址栏")
+	}
+	tester.Type("tab2-draft")
+	a.selectTab(tab1)
+	tester.Frame()
+	if _, ok := tester.Find("地址栏"); ok {
+		t.Fatal("切回已打开网页的标签1不应显示地址栏")
+	}
+	a.selectTab(tab2)
+	tester.Frame()
+	if _, ok := tester.Find("地址栏"); !ok || tab2.input != "tab2-draft" {
+		t.Fatalf("切回标签2应保留地址栏和输入草稿：input=%q", tab2.input)
+	}
+
+	// 5. 过期网页实例回调过滤：非当前 tab.view 的迟到标题/失败回调全部无效。
+	staleView := &mygo.WebView{}
+	a.handleTitleUpdated(tab1, staleView, "旧视图脏标题")
+	a.handleDidFailLoad(tab1, staleView, "旧视图脏错误")
+	tester.Frame()
+	if tester.HasText("旧视图脏标题") || tester.HasText("旧视图脏错误") {
+		t.Fatalf("非当前视图回调应被忽略：%v", tester.Texts())
+	}
+
+	// 6. 关闭当前标签2，自动切回标签1并移除标签2。
+	a.closeTab(tab2)
+	tester.Frame()
+	if a.tabs.active != tab1 || len(a.tabs.items) != 1 {
+		t.Fatalf("关闭标签2后应切回标签1：active=%v count=%d", a.tabs.active, len(a.tabs.items))
+	}
+	if _, ok := tester.Find("地址栏"); ok {
+		t.Fatal("切回已打开网页的标签1后地址栏应保持隐藏")
+	}
+	assertBrowserSignalGraphClean(t, tester)
+
+	// 7. 替换网页实例信号与归属验证：setView 同步更新 viewSignal，旧实例回调全部忽略、新实例回调生效。
+	t.Run("replace view signal ownership", func(t *testing.T) {
+		b := &Browser{media: &fakeMediaController{}}
+		v1 := &mygo.WebView{}
+		v2 := &mygo.WebView{}
+		tab := b.tabs.add(v1)
+		var observed []*mygo.WebView
+		watchTester := ui.NewTester(func() {
+			ui.Watch(tab.viewSignal().Get, func(v, _ *mygo.WebView) {
+				observed = append(observed, v)
+			})
+		}, 100, 100)
+		tab.setView(v2)
+		watchTester.Frame()
+		if len(observed) != 2 || observed[0] != v1 || observed[1] != v2 {
+			t.Fatalf("替换网页实例后 viewSignal 应通知新实例：observed=%v", observed)
+		}
+		b.handleTitleUpdated(tab, v1, "旧实例标题")
+		if tab.title == "旧实例标题" {
+			t.Fatal("旧网页实例的标题回调不应生效")
+		}
+		b.handleTitleUpdated(tab, v2, "新实例标题")
+		if tab.title != "新实例标题" || tab.titleSignal().Peek() != "新实例标题" {
+			t.Fatalf("新网页实例的标题回调应生效：title=%q sig=%q", tab.title, tab.titleSignal().Peek())
+		}
+		assertBrowserSignalGraphClean(t, watchTester)
+	})
+}
+
+func TestAuthContinuousMultiTabBusyCancelLockAndStaleAsync(t *testing.T) {
+	mainQueueCh := make(chan func(), 4)
+	var loadCalls atomic.Int32
+	a := &Browser{
+		media: &fakeMediaController{},
+		authHooks: &authHooks{
+			dispatch: func(fn func()) { mainQueueCh <- fn },
+			verify: func(ctx context.Context, _ string, _ *mygo.AuthResponse) (bool, int, error) {
+				return true, 200, nil
+			},
+			load: func(_ *browserTab, _ string) error {
+				loadCalls.Add(1)
+				return nil
+			},
+		},
+	}
+	tab1 := a.tabs.add(nil)
+	tab1.setTitle("AuthTab1")
+	tab2 := a.tabs.add(nil)
+	tab2.setTitle("AuthTab2")
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	p1 := &authPrompt{tab: tab1, generation: tab1.generation, url: "https://a.example.test/", need: auth.Need{Host: "a.example.test", Realm: "RealmA"}, ctx: ctx1, cancel: cancel1, ready: true}
+	tab1.authPrompt = p1
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	p2 := &authPrompt{tab: tab2, generation: tab2.generation, url: "https://b.example.test/", need: auth.Need{Host: "b.example.test", Realm: "RealmB"}, ctx: ctx2, cancel: cancel2, ready: true}
+	tab2.authPrompt = p2
+
+	a.tabs.selectTab(tab1)
+	tester := ui.NewTester(a.View, 420, 360)
+
+	// 在标签1输入用户名和密码，检查密码遮罩，点击登录进入 busy。
+	if err := tester.Click("用户名"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("alice")
+	if err := tester.Click("密码"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("secret-a")
+	pwInfo, ok := tester.AccessNamed("密码")
+	if !ok || !pwInfo.Password || strings.Contains(pwInfo.Value, "secret-a") {
+		t.Fatalf("密码遮罩失效：%+v", pwInfo)
+	}
+	if err := tester.Click("登录"); err != nil {
+		t.Fatal(err)
+	}
+	if !p1.busy || !tester.HasText("正在验证…") {
+		t.Fatalf("提交后应显示忙碌状态：busy=%v texts=%v", p1.busy, tester.Texts())
+	}
+
+	// 确认后台校验已完成并投递了待执行的主线程回调（确保后续锁定后真正执行到迟到回调）。
+	var staleCallback func()
+	select {
+	case staleCallback = <-mainQueueCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待认证验证投递主线程回调超时")
+	}
+
+	// 切到标签2：独立的认证表单，不受标签1 busy 状态影响。
+	a.selectTab(tab2)
+	tester.Frame()
+	if !tester.HasText("主机：b.example.test") || tester.HasText("正在验证…") {
+		t.Fatalf("标签2应显示独立且可编辑的认证表单：%v", tester.Texts())
+	}
+	if err := tester.Click("用户名"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("bob")
+	if p1.username != "alice" || p2.username != "bob" {
+		t.Fatalf("标签认证凭据串扰：p1=%q p2=%q", p1.username, p2.username)
+	}
+
+	// 触发锁定：立即隐藏表单、清空凭据，随后放行已收到的迟到主线程回调。
+	a.LockSession()
+	tester.Frame()
+	if tester.HasText("网站需要身份验证") || p1.password != "" || p2.username != "" {
+		t.Fatalf("锁定后应卸载认证表单并清空凭据：p1pw=%q p2user=%q texts=%v", p1.password, p2.username, tester.Texts())
+	}
+	staleCallback()
+	tester.Frame()
+	if loadCalls.Load() != 0 || tester.HasText("网站需要身份验证") || tab1.authPrompt != nil || tab2.authPrompt != nil {
+		t.Fatalf("锁定后迟到回调不得触发加载或恢复表单：loads=%d texts=%v", loadCalls.Load(), tester.Texts())
+	}
+
+	// 解锁后也不得恢复旧认证表单或触发旧加载。
+	a.UnlockSession()
+	tester.Frame()
+	if loadCalls.Load() != 0 || tester.HasText("网站需要身份验证") || tab1.authPrompt != nil || tab2.authPrompt != nil {
+		t.Fatalf("解锁后不得恢复旧认证表单：loads=%d texts=%v", loadCalls.Load(), tester.Texts())
+	}
+	assertBrowserSignalGraphClean(t, tester)
 }

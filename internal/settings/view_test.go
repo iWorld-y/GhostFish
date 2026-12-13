@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -72,18 +73,18 @@ func (h *fakeSettingsHost) RetryLibraryCleanup() error {
 }
 
 func TestShortcutFromInput(t *testing.T) {
-	binding, ok := shortcutFromInput(ui.InputEvent{Key: ui.KeyT, PhysicalKey: ui.KeyT, Mods: ui.Super | ui.Shift})
+	binding, ok := shortcutFromInput(ui.KeyEvent{Key: ui.KeyT, Physical: ui.KeyT, Mods: ui.Super | ui.Shift})
 	if !ok || binding != (cfg.ShortcutBinding{Key: "T", Command: true, Shift: true}) {
 		t.Fatalf("binding=%+v, ok=%v", binding, ok)
 	}
-	quickLock, ok := shortcutFromInput(ui.InputEvent{Key: ui.Key1, PhysicalKey: ui.Key1, Mods: ui.Super | ui.Shift})
+	quickLock, ok := shortcutFromInput(ui.KeyEvent{Key: ui.Key1, Physical: ui.Key1, Mods: ui.Super | ui.Shift})
 	if !ok || quickLock != cfg.DefaultQuickLockShortcut() {
 		t.Fatalf("quickLock=%+v, ok=%v", quickLock, ok)
 	}
-	if _, ok := shortcutFromInput(ui.InputEvent{Key: ui.KeyT, Mods: ui.Shift}); ok {
+	if _, ok := shortcutFromInput(ui.KeyEvent{Key: ui.KeyT, Mods: ui.Shift}); ok {
 		t.Fatal("modifier required")
 	}
-	if _, ok := shortcutFromInput(ui.InputEvent{Key: ui.KeyEscape, Mods: ui.Super}); ok {
+	if _, ok := shortcutFromInput(ui.KeyEvent{Key: ui.KeyEscape, Mods: ui.Super}); ok {
 		t.Fatal("unsupported key accepted")
 	}
 }
@@ -327,4 +328,73 @@ func TestSettingsTabsSeparationDraftRecordingValidationAndClearConfirm(t *testin
 			}
 		}
 	})
+}
+
+func TestSettingsContinuousDialogLifecycleOnSingleTester(t *testing.T) {
+	host := newFakeSettingsHost()
+	ctrl := New(host)
+	tester := ui.NewTester(ctrl.View, 640, 720)
+
+	// 1. 初始关闭无弹窗 -> 打开后显示常规页并聚焦下限输入框。
+	if tester.HasText("不透明度范围") {
+		t.Fatalf("未打开设置时不应显示设置弹窗：%v", tester.Texts())
+	}
+	ctrl.Open()
+	tester.Frame()
+	if !tester.HasText("不透明度范围") || !tester.Focused("不透明度下限") {
+		t.Fatalf("打开设置应显示常规页并聚焦下限：focused=%v texts=%v", tester.Focused("不透明度下限"), tester.Texts())
+	}
+
+	// 2. 边界与非法值校验 -> 保存失败留窗显示错误 -> 取消后重开还原草稿与清除错误。
+	ctrl.Min, ctrl.Max = "101", "100"
+	ctrl.SyncUI()
+	tester.Frame()
+	if err := tester.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	if !ctrl.IsOpen() || !tester.HasText("0% 至 100%") {
+		t.Fatalf("非法透明度边界应拦截并展示错误：open=%v texts=%v", ctrl.IsOpen(), tester.Texts())
+	}
+	if err := tester.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if ctrl.IsOpen() || tester.HasText("不透明度范围") {
+		t.Fatalf("取消应关闭弹窗：open=%v texts=%v", ctrl.IsOpen(), tester.Texts())
+	}
+
+	// 同一视图重开：草稿还原为 0-100，错误提示消失。
+	ctrl.Open()
+	tester.Frame()
+	if ctrl.Min != "0" || ctrl.Max != "100" || tester.HasText("0% 至 100%") {
+		t.Fatalf("重开设置应恢复保存值并清空错误：min=%q max=%q texts=%v", ctrl.Min, ctrl.Max, tester.Texts())
+	}
+
+	// 3. 宿主保存失败保留草稿并展示错误，修复后保存成功关闭弹窗。
+	host.applyErr = errors.New("磁盘写入失败")
+	ctrl.Min, ctrl.Max = "0", "100"
+	ctrl.SyncUI()
+	tester.Frame()
+	if err := tester.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	if !ctrl.IsOpen() || !tester.HasText("磁盘写入失败") {
+		t.Fatalf("保存失败应留在弹窗并显示错误：open=%v texts=%v", ctrl.IsOpen(), tester.Texts())
+	}
+	host.applyErr = nil
+	if err := tester.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	if ctrl.IsOpen() || host.current.MinOpacity != 0 || host.current.MaxOpacity != 100 {
+		t.Fatalf("修复后应保存边界值并关闭弹窗：open=%v cur=%+v", ctrl.IsOpen(), host.current)
+	}
+
+	if u := tester.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if se := tester.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects detected: %v", se)
+	}
+	if ow := tester.OwnedWrites(); len(ow) > 0 {
+		t.Fatalf("owned writes detected: %v", ow)
+	}
 }

@@ -192,8 +192,8 @@ func TestCanceledAuthResolutionDoesNotShow(t *testing.T) {
 func TestAuthDialogMasksPassword(t *testing.T) {
 	a := &Browser{}
 	p := &authPrompt{url: "https://example.test/", need: auth.Need{Host: "example.test", Realm: "members"}, password: "secret-value"}
-	tester := ui.NewTester(func(c *ui.Context) { a.authDialog(c, p) }, 420, 340)
-	info, ok := tester.Access("密码")
+	tester := ui.NewTester(func() { a.authDialog(p) }, 420, 340)
+	info, ok := tester.AccessNamed("密码")
 	if !ok || !info.Password || strings.Contains(info.Value, "secret-value") {
 		t.Fatalf("密码输入未遮挡：%+v", info)
 	}
@@ -397,7 +397,7 @@ func TestAuthDialogCancelClearsState(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &authPrompt{tab: tab, ctx: ctx, cancel: cancel, url: "https://example.test", need: auth.Need{Host: "example.test"}, username: "user", password: "secret"}
 	tab.authPrompt, tab.authLoading = p, true
-	tester := ui.NewTester(func(c *ui.Context) { a.authDialog(c, p) }, 420, 340)
+	tester := ui.NewTester(func() { a.authDialog(p) }, 420, 340)
 	if err := tester.Click("取消"); err != nil {
 		t.Fatal(err)
 	}

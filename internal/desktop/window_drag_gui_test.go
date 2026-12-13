@@ -13,6 +13,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -134,16 +135,19 @@ func TestWindowDragRealContent(t *testing.T) {
 func runDragContent(t *testing.T, install bool) {
 	t.Helper()
 	var view *mygo.WebView
+	viewSig := ui.NewSignal[*mygo.WebView](nil)
 	var clicks atomic.Int32
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title: "GhostFish drag integration test", Hidden: true, Width: 500, Height: 400,
 		TitleBarStyle: mygo.TitleBarHidden, AlwaysOnTop: true,
-		Content: ui.View(func(c *ui.Context) {
-			ui.Column(c).Fill().Children(func() {
-				ui.Button(c, "测试控件").Width(140).Height(50).OnClick(func() { clicks.Add(1) })
-				if view != nil {
-					ui.WebView(c, view).Grow(1)
-				}
+		Content: ui.View(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.Button("测试控件").Style(s.Width(140), s.Height(50)).OnClick(func() { clicks.Add(1) })
+				ui.DynamicOn(viewSig.Get, func(v *mygo.WebView) {
+					if v != nil {
+						ui.WebView(v).Style(s.Grow(1))
+					}
+				})
 			})
 		}),
 	})
@@ -166,7 +170,7 @@ func runDragContent(t *testing.T, install bool) {
 		if install {
 			setupErr = a.installWindowDrag()
 		}
-		win.Invalidate()
+		viewSig.Set(view)
 	})
 	if setupErr != nil {
 		t.Fatal(setupErr)
@@ -318,12 +322,11 @@ func runDragContent(t *testing.T, install bool) {
 		under := mygo.NewWindow(mygo.WindowOptions{
 			Title: "GhostFish drag underlay test", Hidden: true, Width: before.Width + 60, Height: before.Height + 60,
 			TitleBarStyle: mygo.TitleBarHidden,
-			Content: ui.View(func(c *ui.Context) {
-				ui.Box(c).Fill().HandleInput(func(event ui.InputEvent) bool {
-					if event.Kind == ui.InputPointerDown {
+			Content: ui.View(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).OnPointer(func(event ui.PointerEvent) {
+					if event.Kind == ui.PointerPress {
 						underPresses.Add(1)
 					}
-					return true
 				})
 			}),
 		})

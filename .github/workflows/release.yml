@@ -100,7 +100,7 @@ jobs:
       - name: 运行本平台测试
         run: go test ./...
       - name: 构建应用和 DMG
-        run: go run github.com/egoist/mygo/cmd/mygo@v0.8.3 build -platform darwin/${{ matrix.arch }} -o dist
+        run: go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.12 build -platform darwin/${{ matrix.arch }} -o dist
       - name: 校验 DMG
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
