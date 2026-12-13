@@ -27,3 +27,9 @@
 - [ ] 4.2 在获准的 macOS 图形测试环境中运行 `GHOSTFISH_GUI=1 go test -tags gui ./internal/browser ./internal/desktop -count=1`。另验中文输入、托盘、穿透、拖动、休眠锁定和解锁恢复，确认网页滚动位置保留且媒体不会自行播放。
 - [ ] 4.3 分别构建并用 `script/verify_macos_dmg.sh` 校验 arm64 和 amd64 安装包。核对架构、最低系统、签名、图标、Applications 链接及版本输出，记录两种架构的启动验证结果。
 - [ ] 4.4 在 Windows 和 Linux 上执行现有测试与构建，核对程序名、架构、`-version` 输出及空白页启动。分开记录构建与实际启动结果，未验证项保持未完成。
+
+### 归档时的验收记录
+
+- 10 个测试包及 4 项浏览器竞态检测通过。Apple 芯片 Mac 上已启动升级分支构建的应用，用户确认初步体验正常。
+- 两种 macOS 架构均通过 DMG 构建与校验。Windows 和 Linux 的 amd64 程序及测试包已通过交叉编译。
+- 4.2 至 4.4 仍有未实测部分，包括完整桌面交互、从两种架构安装包启动，以及 Windows 和 Linux 实机运行。上述任务保留未勾选状态。
