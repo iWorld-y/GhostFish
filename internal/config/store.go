@@ -69,7 +69,7 @@ func decodeSettings(data json.RawMessage) (Settings, bool) {
 	if json.Unmarshal(fields["shortcuts"], &shortcuts) != nil {
 		invalid = true
 	} else {
-		candidate := config
+		candidate := DefaultSettings()
 		candidate.Shortcuts = shortcuts
 		if ValidateSettings(candidate) != nil {
 			invalid = true
@@ -83,6 +83,38 @@ func decodeSettings(data json.RawMessage) (Settings, bool) {
 			invalid = true
 		} else {
 			config.DragModifiers = drag
+		}
+	}
+	if raw, ok := fields["app_lock_enabled"]; ok {
+		var enabled *bool
+		if json.Unmarshal(raw, &enabled) != nil || enabled == nil {
+			invalid = true
+		} else {
+			config.AppLockEnabled = *enabled
+		}
+	}
+	if raw, ok := fields["quick_lock_shortcut"]; ok {
+		var binding ShortcutBinding
+		if json.Unmarshal(raw, &binding) != nil || !validShortcutBinding(binding) {
+			invalid = true
+		} else {
+			config.QuickLockShortcut = binding
+		}
+	}
+	if raw, ok := fields["history_enabled"]; ok {
+		var enabled *bool
+		if json.Unmarshal(raw, &enabled) != nil || enabled == nil {
+			invalid = true
+		} else {
+			config.HistoryEnabled = *enabled
+		}
+	}
+	if raw, ok := fields["bookmarks_enabled"]; ok {
+		var enabled *bool
+		if json.Unmarshal(raw, &enabled) != nil || enabled == nil {
+			invalid = true
+		} else {
+			config.BookmarksEnabled = *enabled
 		}
 	}
 	return config, invalid

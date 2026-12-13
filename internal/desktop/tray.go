@@ -14,10 +14,11 @@ import (
 
 // trayControls 持有系统托盘及其需要随窗口状态更新的菜单项。
 type trayControls struct {
-	icon    *mygo.Tray
-	through *mygo.MenuItem
-	visible *mygo.MenuItem
-	stop    func()
+	icon       *mygo.Tray
+	through    *mygo.MenuItem
+	visible    *mygo.MenuItem
+	tempUnlock *mygo.MenuItem
+	stop       func()
 }
 
 // createTray 创建托盘；Linux 还需要确认桌面托盘宿主可用。
@@ -37,9 +38,18 @@ func (a *Controller) createTray(newIcon func(mygo.TrayOptions) (*mygo.Tray, erro
 			a.ToggleHidden()
 		},
 	}
+	controls.tempUnlock = &mygo.MenuItem{
+		Label:  "临时显示解锁页",
+		Hidden: true,
+		Click: func(*mygo.MenuItem, *mygo.Window) {
+			a.recordTrayAction()
+			a.TemporaryShowUnlock()
+		},
+	}
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		controls.through,
 		controls.visible,
+		controls.tempUnlock,
 		mygo.Separator(),
 		{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 	})
@@ -80,6 +90,24 @@ func (a *Controller) createTray(newIcon func(mygo.TrayOptions) (*mygo.Tray, erro
 func (a *Controller) syncTrayMenu() {
 	if a.tray == nil {
 		return
+	}
+	if a.locked {
+		a.tray.through.SetChecked(false)
+		a.tray.through.SetEnabled(false)
+		a.tray.through.SetSubtitle("应用已锁定")
+		if a.windowShown() {
+			a.tray.visible.SetLabel("隐藏窗口")
+		} else {
+			a.tray.visible.SetLabel("显示解锁页")
+		}
+		if a.tray.tempUnlock != nil {
+			a.tray.tempUnlock.SetVisible(a.st.Opacity == 0)
+		}
+		return
+	}
+	a.tray.through.SetEnabled(true)
+	if a.tray.tempUnlock != nil {
+		a.tray.tempUnlock.SetVisible(false)
 	}
 	a.tray.through.SetChecked(a.st.ClickThrough)
 	if a.settingsOpen && a.st.ClickThrough {

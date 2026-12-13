@@ -48,6 +48,9 @@ func (a *Controller) registerHotkeys() [4]bool {
 
 // shortcutAvailable 报告对应动作的已注册快捷键是否可用。
 func (a *Controller) shortcutAvailable(index int) bool {
+	if index == cfg.ShortcutQuickLock {
+		return a.keys != nil && a.keys.quickLockRegistered
+	}
 	if a.keys != nil {
 		return a.keys.registered[index]
 	}

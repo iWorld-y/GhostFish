@@ -55,7 +55,14 @@ func (a *Controller) noteRecoveryLost(registeredBefore [4]bool) {
 
 // ensureRecoverable 只在录入或保存回滚真的没能恢复旧快捷键时，
 // 把窗口拉回可见、不穿透。用户仍可通过可用的入口主动更改状态。
+// 锁定期间不得显示浏览窗口，仅引导至独立解锁界面。
 func (a *Controller) ensureRecoverable() {
+	if a.locked {
+		if !a.hasDisplayEntry() {
+			a.requestUnlockDisplay()
+		}
+		return
+	}
 	if !a.restoreFailed() || (!a.settingsOpen && a.trayAvailable) {
 		return
 	}
@@ -82,9 +89,9 @@ func (a *Controller) canClickThrough() bool {
 	return a.shortcutAvailable(cfg.ShortcutThrough)
 }
 
-// applyClickThrough 把生效的穿透状态同步到窗口，设置打开时保持窗口可操作。
+// applyClickThrough 把生效的穿透状态同步到窗口，锁定或设置打开时保持窗口可操作。
 func (a *Controller) applyClickThrough() {
-	a.setIgnoreMouse(a.st.ClickThrough && !a.settingsOpen && a.canClickThrough())
+	a.setIgnoreMouse(!a.locked && a.st.ClickThrough && !a.settingsOpen && a.canClickThrough())
 	a.syncTrayMenu()
 }
 
@@ -138,6 +145,17 @@ func (a *Controller) setTrayAvailable(available bool) {
 	}
 	a.trayAvailable = available
 	if !available {
+		if a.locked {
+			if !a.shortcutAvailable(cfg.ShortcutHidden) {
+				a.requestUnlockDisplay()
+			} else if a.windowShown() && a.st.Opacity == 0 && !a.tempUnlockVisible {
+				a.tempUnlockVisible = true
+				a.setOpacity(1.0)
+			}
+			a.warnTrayUnavailable("托盘宿主或图标不可用")
+			a.syncTrayMenu()
+			return
+		}
 		if a.st.ClickThrough && !a.shortcutAvailable(cfg.ShortcutThrough) {
 			a.st.ClickThrough = false
 			a.applyClickThrough()

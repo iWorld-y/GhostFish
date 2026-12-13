@@ -188,6 +188,9 @@ func authDocumentAllowed(expected, current string, mainFrame bool) bool {
 
 // installAuthHandler 同步回答 WebView 质询；需要交互时立即取消并在后台准备窗口。
 func (a *Browser) installAuthHandler(tab *browserTab, view *mygo.WebView, rawURL string) {
+	if view == nil {
+		return
+	}
 	u, _ := url.Parse(rawURL)
 	if u != nil && u.User != nil {
 		view.Page().SetAuthHandler(nil)
@@ -199,7 +202,7 @@ func (a *Browser) installAuthHandler(tab *browserTab, view *mygo.WebView, rawURL
 }
 
 func (a *Browser) handleAuthChallenge(tab *browserTab, view *mygo.WebView, req mygo.AuthRequest) mygo.AuthResponse {
-	if tab.view != view || !a.tabs.accepts(tab, tab.generation) || !tab.authLoading || !matchesAuthURL(tab.authURL, req) {
+	if a.locked.Load() || tab.view != view || !a.tabs.accepts(tab, tab.generation) || !tab.authLoading || !matchesAuthURL(tab.authURL, req) {
 		return mygo.AuthResponse{}
 	}
 	if view != nil {
@@ -289,7 +292,7 @@ func (a *Browser) resolveChallenge(p *authPrompt) {
 }
 
 func (a *Browser) validAuthPrompt(p *authPrompt) bool {
-	return p != nil && p.ctx.Err() == nil && p.tab.authPrompt == p && p.tab.view == p.view && a.tabs.accepts(p.tab, p.generation)
+	return !a.locked.Load() && p != nil && p.ctx.Err() == nil && p.tab.authPrompt == p && p.tab.view == p.view && a.tabs.accepts(p.tab, p.generation)
 }
 
 // submitAuth 验证用户输入；网络探测无法判断时仍让 WebView 处理实际质询。
@@ -387,19 +390,24 @@ func (a *Browser) finishAuthLoad(tab *browserTab, view *mygo.WebView, failed boo
 
 // saveVerifiedAuth 只保存通过校验且已提交给 WebView 的凭据。
 func (a *Browser) saveVerifiedAuth(tab *browserTab, prepared *preparedAuth) {
-	if prepared == nil || prepared.credential == nil || !prepared.verified || prepared.attempts == 0 {
+	if a.locked.Load() || prepared == nil || prepared.credential == nil || !prepared.verified || prepared.attempts == 0 {
 		return
 	}
 	cred := *prepared.credential
 	need := prepared.need
+	lockGen := a.lockGeneration.Load()
 	ctx, cancel := context.WithCancel(context.Background())
 	tab.cancelNavigation = cancel
 	go func() {
 		defer cancel()
-		if ctx.Err() == nil {
-			if err := a.saveAuth(need, &cred); err != nil {
-				fmt.Fprintln(os.Stderr, "ghostfish: 无法保存认证凭据")
-			}
+		if ctx.Err() != nil {
+			return
+		}
+		if a.locked.Load() || a.lockGeneration.Load() != lockGen {
+			return
+		}
+		if err := a.saveAuth(need, &cred); err != nil {
+			fmt.Fprintln(os.Stderr, "ghostfish: 无法保存认证凭据")
 		}
 	}()
 }

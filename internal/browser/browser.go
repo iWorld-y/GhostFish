@@ -2,10 +2,14 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
 	"time"
+
+	"ghostfish/internal/applock"
+	"ghostfish/internal/library"
 
 	"github.com/egoist/mygo"
 )
@@ -37,60 +41,199 @@ func (a *Browser) addTab(view *mygo.WebView) *browserTab {
 // watchTabView 只处理当前网页视图的导航、失败和标题事件。
 func (a *Browser) watchTabView(tab *browserTab, view *mygo.WebView) {
 	view.Page().OnWillNavigate(func(event *mygo.NavigateEvent) {
-		if tab.view == view {
-			prepared := tab.authPrepared
-			a.cancelTabAuth(tab)
-			tab.pageWillNavigate(event.UserInitiated)
-			if !event.UserInitiated {
-				a.saveVerifiedAuth(tab, prepared)
-			}
-			tab.authURL = event.URL
-			tab.authLoading = true
-			// 旧版 WebKitGTK 的导航事件可能来自子框架，不能据此确认主文档。
-			tab.authMainFrame = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
-			a.installAuthHandler(tab, view, event.URL)
-		}
+		a.handleWillNavigate(tab, view, event)
 	})
 	view.Page().OnDidNavigate(func(rawURL string) {
-		if tab.view != view {
-			return
-		}
-		tab.authLoading = false
-		tab.authMainFrame = false
-		changed := tab.commitPageLoad(rawURL)
-		if changed && a.tabs.active == tab {
-			a.focusAddress = false
-		}
-		if tab.observeURL(rawURL) || changed {
-			a.win.Invalidate()
-		}
+		a.handleDidNavigate(tab, view, rawURL)
 	})
 	view.Page().OnDidFinishLoad(func() {
-		if tab.view == view && tab.finishPageLoad(view.Page().URL()) {
-			a.win.Invalidate()
-		}
-		a.finishAuthLoad(tab, view, false)
+		a.handleDidFinishLoad(tab, view, view.Page().URL())
 	})
 	view.Page().OnDidFailLoad(func(err *mygo.LoadError) {
-		if tab.failPageLoad(view, fmt.Sprintf("载入网址失败：%s", err.Description)) {
-			if a.tabs.active == tab {
-				a.focusAddress = true
-			}
-			a.win.Invalidate()
-		}
-		a.finishAuthLoad(tab, view, true)
+		a.handleDidFailLoad(tab, view, fmt.Sprintf("载入网址失败：%s", err.Description))
 	})
 	view.Page().OnPageTitleUpdated(func(event *mygo.TitleEvent) {
-		if tab.view != view {
+		a.handleTitleUpdated(tab, view, event.Title)
+	})
+}
+
+func (a *Browser) handleWillNavigate(tab *browserTab, view *mygo.WebView, event *mygo.NavigateEvent) {
+	if a.locked.Load() || tab.view != view {
+		return
+	}
+	prepared := tab.authPrepared
+	a.cancelTabAuth(tab)
+	tab.pageWillNavigate(event.UserInitiated)
+	// 新导航开始后清空上一页的文档标题追踪，避免无标题新页面沿用旧标题。
+	tab.navPageTitle = ""
+	tab.navTitleTracking = true
+	if !event.UserInitiated {
+		a.saveVerifiedAuth(tab, prepared)
+	}
+	tab.authURL = event.URL
+	tab.authLoading = true
+	// 旧版 WebKitGTK 的导航事件可能来自子框架，不能据此确认主文档。
+	tab.authMainFrame = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+	if view != nil {
+		a.installAuthHandler(tab, view, event.URL)
+	}
+}
+
+func (a *Browser) handleDidNavigate(tab *browserTab, view *mygo.WebView, rawURL string) {
+	if a.locked.Load() || tab.view != view || !a.tabs.accepts(tab, tab.generation) {
+		return
+	}
+	prevURL := tab.url
+	tab.authLoading = false
+	tab.authMainFrame = false
+	changed := tab.commitPageLoad(rawURL)
+	if changed && a.tabs.active == tab {
+		a.focusAddress = false
+	}
+	// 主文档切换到不同地址时重置新页面标题状态，防止未收到标题事件时沿用上一页标题。
+	if rawURL != prevURL && rawURL != "" && rawURL != "about:blank" {
+		tab.navPageTitle = ""
+		tab.navTitleTracking = true
+	}
+	// 仅在历史记录已开启且非认证拒绝中间态时暂存候选，并绑定历史开关代次，
+	// 防止开关启停跨越同一次加载导致补录或旧访问重现。
+	tab.navCandidateValid = false
+	tab.navCandidateURL = ""
+	tab.navHistoryEpoch = 0
+	if a.library != nil && (tab.authPrompt == nil || !tab.authPrompt.awaitingDenial) {
+		if epoch, enabled := a.library.HistoryEpoch(); enabled {
+			tab.navCandidateURL = rawURL
+			tab.navCandidateGen = tab.generation
+			tab.navHistoryEpoch = epoch
+			tab.navCandidateValid = true
+		}
+	}
+	if tab.observeURL(rawURL) || changed {
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	}
+}
+
+func (a *Browser) handleDidFinishLoad(tab *browserTab, view *mygo.WebView, finalURL string) {
+	if a.locked.Load() || tab.view != view || !a.tabs.accepts(tab, tab.generation) {
+		return
+	}
+	wasAuthIntermediate := tab.authPrompt != nil && tab.authPrompt.awaitingDenial
+	if tab.finishPageLoad(finalURL) && a.win != nil {
+		a.win.Invalidate()
+	}
+	a.finishAuthLoad(tab, view, false)
+
+	// 仅在主文档完成加载、未锁定、未处于认证拒绝/等待态、且匹配导航代次与历史开关代次时记录最终网址。
+	candidateValid := tab.navCandidateValid && tab.navCandidateGen == tab.generation && tab.navHistoryEpoch != 0
+	candidateURL := tab.navCandidateURL
+	candidateEpoch := tab.navHistoryEpoch
+	tab.navCandidateValid = false
+	tab.navCandidateURL = ""
+	tab.navHistoryEpoch = 0
+	if !candidateValid || wasAuthIntermediate || tab.authPrompt != nil {
+		return
+	}
+	targetURL := finalURL
+	if targetURL == "" || targetURL == "about:blank" {
+		targetURL = candidateURL
+	}
+	if targetURL != "" && targetURL != "about:blank" {
+		tab.updateURL(targetURL)
+	}
+	if a.library != nil {
+		curEpoch, enabled := a.library.HistoryEpoch()
+		if enabled && curEpoch == candidateEpoch {
+			navGen := tab.generation
+			lockGen := a.lockGeneration.Load()
+			recordTitle := tab.effectivePageTitle()
+			lib := a.library
+			a.runLibBg(func() {
+				vid, canon, recorded, recErr := lib.RecordVisitWithEpoch(candidateEpoch, targetURL, recordTitle)
+				a.dispatchLibMain(func() {
+					if a.locked.Load() || a.lockGeneration.Load() != lockGen {
+						return
+					}
+					if recErr != nil {
+						if !errors.Is(recErr, applock.ErrLocked) && !errors.Is(recErr, applock.ErrStaleSession) {
+							a.reportLibrarySaveError("保存历史记录失败，请检查系统钥匙串或磁盘权限后重试")
+						}
+						return
+					}
+					if !recorded || tab.view != view || !a.tabs.accepts(tab, navGen) {
+						return
+					}
+					tab.lastVisitID = vid
+					tab.lastVisitURL = canon
+					// 若后台写入期间页面标题刚到达，补发一次匹配本次访问的标题更新。
+					if tab.navTitleTracking && tab.navPageTitle != "" && tab.navPageTitle != recordTitle {
+						a.dispatchVisitTitleUpdate(lib, vid, canon, tab.navPageTitle, lockGen)
+					}
+				})
+			})
+		}
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+func (a *Browser) dispatchVisitTitleUpdate(lib *library.Manager, visitID uint64, canonical, rawTitle string, lockGen uint64) {
+	a.runLibBg(func() {
+		err := lib.UpdateVisitTitle(visitID, canonical, rawTitle)
+		if err == nil || errors.Is(err, applock.ErrLocked) || errors.Is(err, applock.ErrStaleSession) {
 			return
 		}
-		title := strings.TrimSpace(event.Title)
-		if title == "" {
-			title = "新标签页"
-		}
-		tab.title = title
-		a.win.Invalidate()
+		a.dispatchLibMain(func() {
+			if a.locked.Load() || a.lockGeneration.Load() != lockGen {
+				return
+			}
+			a.reportLibrarySaveError("更新历史记录标题失败，请检查系统钥匙串或磁盘权限后重试")
+		})
 	})
+}
+
+func (a *Browser) handleDidFailLoad(tab *browserTab, view *mygo.WebView, message string) {
+	if tab.view == view {
+		tab.navCandidateValid = false
+		tab.navCandidateURL = ""
+		tab.navHistoryEpoch = 0
+		tab.lastVisitID = 0
+		tab.lastVisitURL = ""
+	}
+	if a.locked.Load() {
+		return
+	}
+	if tab.failPageLoad(view, message) {
+		if a.tabs.active == tab {
+			a.focusAddress = true
+		}
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	}
+	a.finishAuthLoad(tab, view, true)
+}
+
+func (a *Browser) handleTitleUpdated(tab *browserTab, view *mygo.WebView, rawTitle string) {
+	if a.locked.Load() || tab.view != view {
+		return
+	}
+	clean := strings.TrimSpace(rawTitle)
+	title := clean
+	if title == "" {
+		title = "新标签页"
+	}
+	tab.title = title
+	tab.navPageTitle = clean
+	tab.navTitleTracking = true
+	if a.library != nil && tab.lastVisitID != 0 && tab.lastVisitURL != "" {
+		a.dispatchVisitTitleUpdate(a.library, tab.lastVisitID, tab.lastVisitURL, rawTitle, a.lockGeneration.Load())
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
 }
 
 // replaceTabView 使未打开网页的旧加载回调与新请求隔离。
@@ -185,10 +328,14 @@ func (a *Browser) submitAddress(tab *browserTab) {
 	a.startNavigation(tab, rawURL, false)
 }
 
-// startNavigation 在后台准备认证，始终在主线程检查标签与导航后才加载。
+// startNavigation 在后台准备认证，始终在主线程检查标签、导航与锁定状态后才加载。
 func (a *Browser) startNavigation(tab *browserTab, rawURL string, startup bool) {
+	if a.locked.Load() {
+		return
+	}
 	a.cancelTabAuth(tab)
 	generation := tab.beginNavigation()
+	lockGen := a.lockGeneration.Load()
 	view := tab.view
 	tab.authURL = rawURL
 	tab.authSourceURL = rawURL
@@ -204,7 +351,7 @@ func (a *Browser) startNavigation(tab *browserTab, rawURL string, startup bool) 
 			return
 		}
 		a.dispatchAuth(func() {
-			if ctx.Err() != nil || !a.tabs.accepts(tab, generation) || tab.view != view {
+			if a.locked.Load() || a.lockGeneration.Load() != lockGen || ctx.Err() != nil || !a.tabs.accepts(tab, generation) || tab.view != view {
 				return
 			}
 			tab.pending = false
@@ -227,15 +374,18 @@ func (a *Browser) startNavigation(tab *browserTab, rawURL string, startup bool) 
 // startAddressPolling 补充平台未发出事件的同文档网址变化。
 func (a *Browser) startAddressPolling() {
 	a.stopAddressPolling()
+	if a.locked.Load() {
+		return
+	}
 	generation := a.pollGeneration
 	a.scheduleAddressPoll(generation)
 }
 
-// scheduleAddressPoll 只在窗口可见时同步当前标签页的网址。
+// scheduleAddressPoll 只在窗口可见且未锁定时同步当前标签页的网址。
 func (a *Browser) scheduleAddressPoll(generation uint64) {
 	a.pollTimer = time.AfterFunc(addressPollInterval, func() {
 		mygo.RunOnMain(func() {
-			if generation != a.pollGeneration || !a.win.IsVisible() {
+			if a.locked.Load() || generation != a.pollGeneration || !a.win.IsVisible() {
 				return
 			}
 			if tab := a.tabs.active; tab != nil && tab.observeURL(tab.view.Page().URL()) {

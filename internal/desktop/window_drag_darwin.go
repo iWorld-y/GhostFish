@@ -73,7 +73,7 @@ func (a *Controller) installWindowDrag() error {
 		return fmt.Errorf("无法取得原生窗口")
 	}
 	block := objc.NewBlock(func(_ objc.Block, event objc.ID) objc.ID {
-		if event == 0 {
+		if event == 0 || a.locked {
 			return event
 		}
 		modifiers := cfg.DefaultSettings().DragModifiers
