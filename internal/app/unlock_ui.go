@@ -1,13 +1,48 @@
 package app
 
 import (
+	"sync"
+
+	"ghostfish/assets"
 	"ghostfish/internal/applock"
 
 	"github.com/egoist/mygo/ui"
 )
 
-// UnlockViewController 管理独立解锁窗口的输入、错误与忘记密码确认状态。
-// 解锁窗口始终完全不透明、可接收鼠标操作，不与浏览窗口共享不透明度和穿透状态。
+var (
+	unlockIconOnce sync.Once
+	unlockIconSrc  ui.ImageSource
+)
+
+func unlockAppIcon() ui.ImageSource {
+	unlockIconOnce.Do(func() {
+		src, err := ui.DecodeImage(assets.AppIcon)
+		if err == nil {
+			unlockIconSrc = src
+		}
+	})
+	return unlockIconSrc
+}
+
+// unlockLightTheme 构造强制白底的浅色主题，确保系统深色模式下解锁页依然保持纯白背景与蓝色主按钮。
+func unlockLightTheme() *ui.Theme {
+	t := ui.LightTheme()
+	t.Background = ui.Hex("#ffffff")
+	t.Surface = ui.Hex("#f5f5f7")
+	t.SurfaceHover = ui.Hex("#ebebef")
+	t.SurfacePressed = ui.Hex("#e0e0e6")
+	t.Border = ui.Hex("#d4d4d8")
+	t.Text = ui.Hex("#18181b")
+	t.TextMuted = ui.Hex("#6e6e73")
+	t.Accent = ui.Hex("#2563eb")
+	t.AccentHover = ui.Hex("#1d4ed8")
+	t.AccentPressed = ui.Hex("#1e40af")
+	t.AccentText = ui.Hex("#ffffff")
+	t.InactiveAccent = t.Accent
+	return t
+}
+
+// UnlockViewController 管理主窗口内解锁页的输入、错误与忘记密码确认状态。
 type UnlockViewController struct {
 	Password             string
 	ErrorText            string
@@ -25,7 +60,7 @@ type UnlockViewController struct {
 	OnQuit   func()
 }
 
-// Prepare 按最新锁状态刷新解锁界面并清空旧密码输入。
+// Prepare 按最新锁状态刷新解锁页并清空旧密码输入。
 func (u *UnlockViewController) Prepare(status applock.StartupStatus) {
 	u.Password = ""
 	u.Busy = false
@@ -39,6 +74,13 @@ func (u *UnlockViewController) Prepare(status applock.StartupStatus) {
 	}
 	u.ErrorText = ""
 	u.focusPassword = !u.NeedsResetCompletion && !u.KeychainUnavailable && !u.Corrupted
+}
+
+// RequestFocus 在解锁页重新可见或临时显示时请求密码框聚焦。
+func (u *UnlockViewController) RequestFocus() {
+	if !u.Busy && !u.ConfirmingReset && !u.NeedsResetCompletion && !u.KeychainUnavailable && !u.Corrupted {
+		u.focusPassword = true
+	}
 }
 
 // ClearPassword 清除暂存的密码输入。
@@ -65,7 +107,7 @@ func (u *UnlockViewController) Submit() {
 	}
 }
 
-// RequestResetConfirm 进入不可恢复的清空重置确认步骤。
+// RequestResetConfirm 原地进入不可恢复的清空重置确认步骤。
 func (u *UnlockViewController) RequestResetConfirm() {
 	if u.Busy {
 		return
@@ -75,7 +117,7 @@ func (u *UnlockViewController) RequestResetConfirm() {
 	u.ConfirmingReset = true
 }
 
-// CancelReset 返回解锁界面，不改动任何密码或数据。
+// CancelReset 退出重置确认并返回密码输入，不改动任何密码或数据。
 func (u *UnlockViewController) CancelReset() {
 	if u.Busy {
 		return
@@ -98,80 +140,126 @@ func (u *UnlockViewController) ConfirmReset() {
 	}
 }
 
-// View 绘制独立解锁窗口内容。
+// View 在主窗口内绘制纯白底、居中紧凑布局的解锁页（深色模式下同样保持纯白背景）。
 func (u *UnlockViewController) View(c *ui.Context) {
-	ui.Column(c).Fill().Padding(20).Gap(12).Background(c.Theme().Background).Children(func() {
-		ui.Text(c, "GhostFish 已锁定").FontSize(18).Bold()
-		if u.StatusText != "" {
-			ui.Text(c, u.StatusText).Wrap().TextColor(c.Theme().TextMuted)
-		}
+	theme := unlockLightTheme()
+	width, height := c.Size()
+	formWidth := min(278, max(180, width-32))
+	compact := height < 340
+	barHeight := max(c.TitleBar().Height, 28)
+	iconSize := float32(64)
+	gap := float32(12)
+	topPad, bottomPad := float32(8), float32(20)
+	if compact {
+		barHeight = min(barHeight, 20)
+		iconSize = 40
+		gap = 8
+		topPad, bottomPad = 4, 12
+	}
 
-		if u.ConfirmingReset || u.NeedsResetCompletion {
-			ui.Text(c, resetWarningText).Wrap().TextColor(c.Theme().Danger)
-			if u.ErrorText != "" {
-				ui.Text(c, u.ErrorText).Wrap().TextColor(c.Theme().Danger)
-			} else if u.Busy {
-				ui.Text(c, "正在清空数据并重置…").TextColor(c.Theme().TextMuted)
-			}
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				if u.NeedsResetCompletion {
-					ui.Button(c, "退出").Disabled(u.Busy).OnClick(func() {
-						if u.OnQuit != nil {
-							u.OnQuit()
-						}
-					})
-					ui.PrimaryButton(c, "继续清理并重置").Disabled(u.Busy).OnClick(u.ConfirmReset)
-				} else {
-					ui.Button(c, "取消").Disabled(u.Busy).OnClick(u.CancelReset)
-					ui.PrimaryButton(c, "确认清空并重置").Disabled(u.Busy).OnClick(u.ConfirmReset)
-				}
-			})
-			return
-		}
+	ui.Themed(c, theme).Fill().Background(ui.Hex("#ffffff")).AlignItems(ui.Stretch).Children(func() {
+		// 顶部保留隐形标题栏拖动区域，保持纯白外观且允许拖动主窗。
+		ui.Box(c).FillWidth().Height(barHeight).DragWindow()
 
-		if u.KeychainUnavailable || u.Corrupted {
-			if u.ErrorText != "" {
-				ui.Text(c, u.ErrorText).Wrap().TextColor(c.Theme().Danger)
-			}
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				ui.Button(c, "忘记密码并重置…").Disabled(u.Busy).OnClick(u.RequestResetConfirm)
-				ui.Button(c, "重试").Disabled(u.Busy).OnClick(func() {
-					if u.OnRetry != nil {
-						u.OnRetry()
+		// 使用滚动容器适配小窗，正常尺寸下垂直与水平居中显示约 278px 宽的紧凑表单。
+		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+			minBodyHeight := max(0, height-barHeight-topPad-bottomPad)
+			body := ui.Column(c).FillWidth().MinHeight(minBodyHeight).
+				Padding(topPad, 16, bottomPad, 16).
+				AlignItems(ui.Center).
+				Justify(ui.Center)
+			body.Children(func() {
+				ui.Column(c).Width(formWidth).AlignItems(ui.Center).Gap(gap).Children(func() {
+					if icon := unlockAppIcon(); icon != nil {
+						ui.Image(c, icon).Width(iconSize).Height(iconSize).Radius(iconSize * 0.22)
 					}
-				})
-				ui.PrimaryButton(c, "退出").Disabled(u.Busy).OnClick(func() {
-					if u.OnQuit != nil {
-						u.OnQuit()
+					ui.Text(c, "GhostFish 已锁定").FontSize(18).Bold().TextColor(theme.Text)
+
+					if u.ConfirmingReset || u.NeedsResetCompletion {
+						u.renderResetConfirm(c, theme)
+						return
 					}
+					if u.KeychainUnavailable || u.Corrupted {
+						u.renderStartupError(c, theme)
+						return
+					}
+					u.renderPasswordForm(c, theme)
 				})
 			})
-			return
-		}
+		})
+	})
+}
 
-		input := ui.TextInput(c.Key("applock-password"), &u.Password).
-			Label("独立密码").Placeholder("输入独立密码").Password().Disabled(u.Busy).
-			OnSubmit(u.Submit)
-		if u.focusPassword {
-			input.Focus()
-			u.focusPassword = false
-		}
+func (u *UnlockViewController) renderPasswordForm(c *ui.Context, theme *ui.Theme) {
+	input := ui.TextInput(c.Key("applock-password"), &u.Password).
+		FillWidth().
+		Label("独立密码").
+		Placeholder("输入独立密码").
+		Password().
+		Disabled(u.Busy).
+		OnSubmit(u.Submit)
+	if u.focusPassword {
+		input.Focus()
+		u.focusPassword = false
+	}
 
-		if u.ErrorText != "" {
-			ui.Text(c, u.ErrorText).Wrap().TextColor(c.Theme().Danger)
-		} else if u.Busy {
-			ui.Text(c, "正在验证…").TextColor(c.Theme().TextMuted)
-		}
+	if u.ErrorText != "" {
+		ui.Text(c, u.ErrorText).FillWidth().FontSize(12).Wrap().TextColor(theme.Danger)
+	} else if u.Busy {
+		ui.Text(c, "正在验证…").FontSize(12).TextColor(theme.TextMuted)
+	}
 
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Button(c, "忘记密码并重置…").Disabled(u.Busy).OnClick(u.RequestResetConfirm)
-			ui.Box(c).Grow(1)
-			ui.Button(c, "退出").Disabled(u.Busy).OnClick(func() {
+	ui.PrimaryButton(c, "解锁").FillWidth().Disabled(u.Busy).OnClick(u.Submit)
+
+	ui.ButtonBase(c).Label("忘记密码？").Padding(4, 8).Radius(6).Disabled(u.Busy).
+		OnClick(u.RequestResetConfirm).
+		Children(func() {
+			ui.Text(c, "忘记密码？").FontSize(13).TextColor(theme.TextMuted)
+		})
+}
+
+func (u *UnlockViewController) renderResetConfirm(c *ui.Context, theme *ui.Theme) {
+	ui.Text(c, resetWarningText).FillWidth().FontSize(12).Wrap().TextColor(theme.Danger)
+	if u.ErrorText != "" {
+		ui.Text(c, u.ErrorText).FillWidth().FontSize(12).Wrap().TextColor(theme.Danger)
+	} else if u.Busy {
+		ui.Text(c, "正在清空数据并重置…").FontSize(12).TextColor(theme.TextMuted)
+	}
+	if u.NeedsResetCompletion {
+		ui.Row(c).FillWidth().Gap(8).Children(func() {
+			ui.Button(c, "退出").Grow(1).Disabled(u.Busy).OnClick(func() {
 				if u.OnQuit != nil {
 					u.OnQuit()
 				}
 			})
-			ui.PrimaryButton(c, "解锁").Disabled(u.Busy).OnClick(u.Submit)
+			ui.PrimaryButton(c, "继续清理并重置").Grow(1).Disabled(u.Busy).OnClick(u.ConfirmReset)
+		})
+		return
+	}
+	ui.Row(c).FillWidth().Gap(8).Children(func() {
+		ui.Button(c, "取消").Grow(1).Disabled(u.Busy).OnClick(u.CancelReset)
+		ui.PrimaryButton(c, "确认清空并重置").Grow(1).Disabled(u.Busy).OnClick(u.ConfirmReset)
+	})
+}
+
+func (u *UnlockViewController) renderStartupError(c *ui.Context, theme *ui.Theme) {
+	if u.StatusText != "" {
+		ui.Text(c, u.StatusText).FillWidth().FontSize(12).Wrap().TextColor(theme.TextMuted)
+	}
+	if u.ErrorText != "" {
+		ui.Text(c, u.ErrorText).FillWidth().FontSize(12).Wrap().TextColor(theme.Danger)
+	}
+	ui.PrimaryButton(c, "重试").FillWidth().Disabled(u.Busy).OnClick(func() {
+		if u.OnRetry != nil {
+			u.OnRetry()
+		}
+	})
+	ui.Row(c).FillWidth().Gap(8).Children(func() {
+		ui.Button(c, "忘记密码？").Grow(1).Disabled(u.Busy).OnClick(u.RequestResetConfirm)
+		ui.Button(c, "退出").Grow(1).Disabled(u.Busy).OnClick(func() {
+			if u.OnQuit != nil {
+				u.OnQuit()
+			}
 		})
 	})
 }

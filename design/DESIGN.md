@@ -380,8 +380,8 @@ const save = GF.button('保存', {
 | 代码位置 | 关键符号 | 负责的规则 |
 | --- | --- | --- |
 | `internal/applock/` | `Manager`、`CheckStartup`、`Unlock`、`Lock`、`Enable`、`ChangePassword`、`Disable`、`Reset` | 独立密码密钥保护（Argon2id + AES-256-GCM）、会话加解密、单实例锁与中断可恢复重置 |
-| `internal/app/unlock_ui.go` | `UnlockViewController`、`View` | 完全不透明、可点击的独立解锁窗口，以及不可恢复清空重置二次确认 |
-| `internal/app/session.go` | `Session`、`Start`、`HandleQuickLock`、`HandleSuspend`、`HandleResume` | 启动前验证、休眠前锁定、唤醒无闪现复查与重置流程协调 |
+| `internal/app/unlock_ui.go` | `UnlockViewController`、`View` | 主窗口内纯白底（深色模式仍纯白）居中紧凑解锁页（彩色图标、自动聚焦密码、蓝色解锁、原地忘记密码重置确认），不创建第二个解锁窗口 |
+| `internal/app/session.go` | `Session`、`Start`、`HandleQuickLock`、`HandleSuspend`、`HandleResume`、`HandleUnlockHidden` | 单主窗解锁前拦截、隐藏取消未完成验证、休眠锁定、唤醒无闪现复查与重置流程协调 |
 | `internal/library/` | `Manager`、`NormalizeURL`、`RecordVisit`、`AddBookmark`、`ClearCategories` | 网址规范化与敏感参数整条跳过、500 条历史上限、独立加密文件（`history.enc`、`bookmarks.enc`）和待清理标记 |
 | `internal/browser/browser_ui_mac.go` | `macTabBar` | 标签栏右侧按开关显示当前页星标（宽 32）与共用列表入口（宽 32），紧邻设置按钮（宽 36），窄窗口保持拖动区与标签横向滚动 |
 | `internal/browser/library_ui.go` | `libraryPanelView`、`toggleCurrentTabBookmark`、`openLibraryEntry` | 共用历史/收藏模态面板、改名、单条删除、确认清空历史，以及复用无草稿空白标签或新建标签打开 |
@@ -395,4 +395,4 @@ const save = GF.button('保存', {
 | 历史上限与去重 | 按规范网址去重，重访置顶，最多保留 500 条；第 501 条仅淘汰最旧历史，同网址收藏保持不变 |
 | 收藏独立性 | 收藏按收藏时间倒序，支持自定义名称且不被网页标题或重访覆盖；同网址标签同步星标；关闭历史或清空历史不影响收藏 |
 | 关闭开关清空规则 | 保存关闭历史或收藏前必须列出永久删除的类别并提示不可恢复；取消、重新勾选或其他字段校验失败不删除；确认后先持久化待清理标记再删除文件与临时文件，失败时隔离旧数据并在重试清理完成前禁止重新开启 |
-| 应用锁交互边界 | 解锁界面始终 100% 不透明且接收鼠标，不受主窗口 0% 不透明度或穿透影响；关闭应用锁保留已加密的历史与收藏；忘记密码确认重置时清空两类数据、临时文件与旧密钥并回到空白页 |
+| 应用锁交互边界 | 仅使用唯一主窗口切换纯白底解锁页与浏览器，冷启动验证前不创建网页；解锁页沿用主窗位置、尺寸与不透明度并支持快捷键调节保存，锁定期间临时暂停穿透并禁止切换，解锁后按恢复入口恢复；0% 时可通过托盘「临时显示解锁页」（或托盘不可用时自动）以 100% 临时显示，不写盘且隐藏或解锁前恢复原值；关闭应用锁保留已加密的历史与收藏；忘记密码确认重置时清空两类数据、临时文件与旧密钥并回到空白页 |

@@ -46,6 +46,9 @@ type Session struct {
 	startupSeq            uint64
 	resetRunning          bool
 	resetSuppressShow     bool
+	resetQuitAfter        bool
+	startupError          applock.StartupStatus
+	hasStartupError       bool
 	pendingTarget         string
 	wasVisibleBeforeSleep bool
 	resetCleaner          func() error
@@ -77,6 +80,60 @@ func (s *Session) UnlockController() *UnlockViewController {
 	return s.unlockCtrl
 }
 
+// IsUnlockActive 报告当前主窗口是否应绘制解锁页而非浏览器内容。
+func (s *Session) IsUnlockActive() bool {
+	return s.unlockShown || s.resetRunning || s.lockMgr.IsLocked()
+}
+
+// IsResetRunning 报告已确认的清空重置是否正在执行中。
+func (s *Session) IsResetRunning() bool {
+	return s.resetRunning
+}
+
+// MarkQuitAfterReset 标记重置收尾完成后立即退出应用。
+func (s *Session) MarkQuitAfterReset() {
+	s.resetSuppressShow = true
+	s.resetQuitAfter = true
+}
+
+// HandleUnlockHidden 在锁定期间用户隐藏主窗口时按当前页面类型收尾：
+// 纯密码状态清空输入并令进行中的验证失效；启动失败重试页保留失败状态与说明；
+// 已确认的重置继续在后台完成，但不再自动展示主窗口。
+func (s *Session) HandleUnlockHidden() {
+	if s.resetRunning {
+		s.unlockShown = false
+		s.resetSuppressShow = true
+		return
+	}
+	s.unlockShown = false
+	s.unlockAttempt++
+	s.unlockCtrl.Busy = false
+	if s.hasStartupError || s.lockMgr.NeedsResetCompletion() {
+		return
+	}
+	s.lockMgr.CancelVerify()
+	s.unlockCtrl.ClearPassword()
+}
+
+// HandleUnlockClosed 在锁定期间用户关闭主窗口时取消待验证请求并退出应用。
+// 若已确认的重置正在进行中，则等待重置完成后退出。
+func (s *Session) HandleUnlockClosed() {
+	if s.resetRunning {
+		s.unlockShown = false
+		s.resetSuppressShow = true
+		s.resetQuitAfter = true
+		return
+	}
+	s.unlockShown = false
+	s.unlockAttempt++
+	s.unlockCtrl.Busy = false
+	if !s.hasStartupError && !s.lockMgr.NeedsResetCompletion() {
+		s.lockMgr.CancelVerify()
+		s.unlockCtrl.ClearPassword()
+	}
+	s.quit()
+}
+
 // Start 在浏览器初始化前检查数据目录单实例锁，并在后台执行可能阻塞的钥匙串启动核对。
 func (s *Session) Start(dataDir, target string) error {
 	instLock, err := applock.AcquireInstanceLock(dataDir)
@@ -98,11 +155,13 @@ func (s *Session) Start(dataDir, target string) error {
 				return
 			}
 			if !status.NeedsUnlock {
+				s.recordStartupStatus(status)
 				if err := s.bootMainWindow(s.consumePendingTarget()); err != nil {
 					s.quit()
 				}
 				return
 			}
+			s.recordStartupStatus(status)
 			s.presentUnlock(status)
 		})
 	})
@@ -142,41 +201,38 @@ func (s *Session) HandleUncertainLock() {
 	}
 }
 
-// HandleMainWindowShown 拦截锁定期间系统直接恢复主窗口的行为，立即隐藏主窗口并转为显示解锁界面。
+// HandleMainWindowShown 拦截锁定期间系统意外恢复主窗口的行为，确保只展示主窗解锁页而不露出网页。
 func (s *Session) HandleMainWindowShown() {
 	if !s.lockMgr.IsLocked() && !s.resetRunning {
 		return
 	}
-	if s.mainStarted {
-		s.mainHost.LockMain()
+	if s.unlockShown {
+		return
 	}
 	s.RequestShowUnlock()
 }
 
-// HandleSuspend 响应系统休眠通知：休眠前立即锁定并隐藏窗口、暂停媒体、使进行中的验证失效。
+// HandleSuspend 响应系统休眠通知：休眠前立即锁定并隐藏主窗口、暂停媒体、使进行中的验证失效。
 func (s *Session) HandleSuspend() {
 	if s.resetRunning {
 		s.resetSuppressShow = true
 		s.wasVisibleBeforeSleep = false
-		if s.mainStarted {
-			s.mainHost.CloseSettings()
-			s.mainHost.LockMain()
-		}
+		s.unlockShown = false
+		s.mainHost.CloseSettings()
+		s.mainHost.LockMain()
 		return
 	}
 	if !s.lockMgr.Enabled() && !s.lockMgr.NeedsResetCompletion() {
 		return
 	}
-	if s.mainStarted {
-		s.wasVisibleBeforeSleep = s.mainHost.MainVisible()
-	}
+	s.wasVisibleBeforeSleep = s.mainHost.MainVisible() || s.unlockShown
 	s.lockRunning()
 }
 
-// HandleResume 响应系统唤醒通知：在任何网页可见前复查锁状态，仅原先可见时弹出解锁界面。
+// HandleResume 响应系统唤醒通知：在任何网页可见前复查锁状态，仅原先可见时在主窗口展示解锁页。
 func (s *Session) HandleResume() {
 	if s.resetRunning {
-		if s.mainStarted && s.mainHost.MainVisible() {
+		if s.mainHost.MainVisible() {
 			s.mainHost.LockMain()
 		}
 		return
@@ -186,7 +242,7 @@ func (s *Session) HandleResume() {
 	}
 	if !s.lockMgr.IsLocked() {
 		s.lockRunning()
-	} else if s.mainStarted && s.mainHost.MainVisible() {
+	} else if s.mainHost.MainVisible() && !s.unlockShown {
 		s.mainHost.LockMain()
 	}
 	if s.wasVisibleBeforeSleep {
@@ -195,8 +251,14 @@ func (s *Session) HandleResume() {
 	}
 }
 
-// RequestShowUnlock 在锁定期间由托盘、显示快捷键或托盘故障恢复调用，仅显示独立解锁界面。
+// RequestShowUnlock 在锁定期间由托盘、显示快捷键、系统恢复或托盘故障恢复调用，在主窗口内展示解锁页。
 func (s *Session) RequestShowUnlock() {
+	if s.hasStartupError && !s.resetRunning {
+		status := s.startupError
+		status.NeedsResetCompletion = s.lockMgr.NeedsResetCompletion()
+		s.presentUnlock(status)
+		return
+	}
 	status := applock.StartupStatus{
 		State:                s.lockMgr.State(),
 		Enabled:              s.lockMgr.Enabled(),
@@ -210,18 +272,32 @@ func (s *Session) RequestShowUnlock() {
 	s.presentUnlock(status)
 }
 
+// RequestShowUnlockTemporary 在 0% 不透明度下响应托盘「临时显示解锁页」，重新聚焦密码框并显示解锁页。
+func (s *Session) RequestShowUnlockTemporary() {
+	s.unlockCtrl.RequestFocus()
+	s.RequestShowUnlock()
+}
+
+func (s *Session) recordStartupStatus(status applock.StartupStatus) {
+	if status.NeedsUnlock && (status.KeychainError != nil || status.Corrupted) {
+		s.startupError = status
+		s.hasStartupError = true
+		return
+	}
+	s.startupError = applock.StartupStatus{}
+	s.hasStartupError = false
+}
+
 func (s *Session) lockRunning() {
 	s.unlockAttempt++
 	s.lockMgr.Lock()
 	s.unlockCtrl.Busy = false
-	s.unlockCtrl.ClearPassword()
-	if s.unlockShown {
-		s.unlockHost.InvalidateUnlock()
+	if !s.hasStartupError && !s.lockMgr.NeedsResetCompletion() {
+		s.unlockCtrl.ClearPassword()
 	}
-	if s.mainStarted {
-		s.mainHost.CloseSettings()
-		s.mainHost.LockMain()
-	}
+	s.unlockShown = false
+	s.mainHost.CloseSettings()
+	s.mainHost.LockMain()
 }
 
 func (s *Session) presentUnlock(status applock.StartupStatus) {
@@ -283,6 +359,7 @@ func (s *Session) retryStartupCheck() {
 				return
 			}
 			s.unlockCtrl.Busy = false
+			s.recordStartupStatus(status)
 			if !status.NeedsUnlock {
 				if !s.mainStarted {
 					if err := s.bootMainWindow(s.consumePendingTarget()); err != nil {
@@ -368,6 +445,7 @@ func (s *Session) confirmReset() {
 	}
 	s.resetRunning = true
 	s.resetSuppressShow = false
+	s.resetQuitAfter = false
 	s.pendingTarget = ""
 	s.unlockAttempt++
 	s.lockMgr.CancelVerify()
@@ -401,12 +479,16 @@ func (s *Session) confirmReset() {
 			// 必要收尾与界面展示分离：无论期间是否关闭解锁窗、休眠或重复唤起，
 			// 都必须先丢弃待启动网址与旧标签并同步关闭应用锁开关。
 			s.pendingTarget = ""
+			s.hasStartupError = false
+			s.startupError = applock.StartupStatus{}
 			shouldShow := s.unlockShown && !s.resetSuppressShow
+			quitAfter := s.resetQuitAfter
 			s.resetSuppressShow = false
+			s.resetQuitAfter = false
 
 			if !s.mainStarted {
-				if !shouldShow {
-					// 冷启动重置期间用户关闭了解锁窗或休眠：不自动展示主窗口，且无常驻入口时直接退出。
+				if !shouldShow || quitAfter {
+					// 冷启动重置期间用户关闭、隐藏了主窗或休眠：不自动展示主窗口。
 					if s.unlockShown {
 						s.closeUnlock()
 					}
@@ -430,12 +512,12 @@ func (s *Session) confirmReset() {
 				}
 				return
 			}
-			// 若重置期间解锁窗被关闭或发生休眠，保持主窗口隐藏（仅备好空白页），绝不自动展示。
-			s.mainHost.UnlockMain(shouldShow)
+			// 若重置期间主窗被隐藏、关闭或发生休眠，保持主窗口隐藏（仅备好空白页），绝不自动展示。
+			s.mainHost.UnlockMain(shouldShow && !quitAfter)
 			if s.unlockShown {
 				s.closeUnlock()
 			}
-			if !shouldShow && !s.mainHost.HasDisplayEntry() {
+			if quitAfter || (!shouldShow && !s.mainHost.HasDisplayEntry()) {
 				s.quit()
 			}
 		})

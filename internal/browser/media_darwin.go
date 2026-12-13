@@ -14,6 +14,7 @@ var (
 	selObjectAtIndex           = objc.RegisterName("objectAtIndex:")
 	selIsKindOfClass           = objc.RegisterName("isKindOfClass:")
 	selRespondsToSelector      = objc.RegisterName("respondsToSelector:")
+	selSetHidden               = objc.RegisterName("setHidden:")
 	selPauseAllMediaPlayback   = objc.RegisterName("pauseAllMediaPlaybackWithCompletionHandler:")
 	selSetAllMediaPlaybackSusp = objc.RegisterName("setAllMediaPlaybackSuspended:completionHandler:")
 )
@@ -24,11 +25,11 @@ func defaultMediaController() mediaController {
 	return darwinMediaController{}
 }
 
-// PauseAll 使用 macOS 12+ WKWebView 原生媒体控制暂停并挂起窗口内所有标签页的音视频。
-// 先调用 pauseAllMediaPlayback 再调用 setAllMediaPlaybackSuspended:YES，
-// 确保锁定期间不会继续播放或被网页脚本恢复，且解锁时不会强制播放原本已暂停的媒体。
+// PauseAll 使用 macOS 12+ WKWebView 原生媒体控制暂停并挂起窗口内所有标签页的音视频，
+// 同时立即在原生视图层隐藏所有 WKWebView，确保锁定后重新显示或唤醒的第一帧绝不露出旧网页。
 func (darwinMediaController) PauseAll(win *mygo.Window) {
 	for _, webView := range collectWindowWebViews(win) {
+		webView.Send(selSetHidden, uintptr(1))
 		if objc.Send[bool](webView, selRespondsToSelector, selPauseAllMediaPlayback) {
 			webView.Send(selPauseAllMediaPlayback, uintptr(0))
 		}
@@ -38,9 +39,10 @@ func (darwinMediaController) PauseAll(win *mygo.Window) {
 	}
 }
 
-// ResumeAll 解除窗口内所有 WKWebView 的媒体挂起限制，不强制恢复原本暂停的音视频。
+// ResumeAll 在解锁后恢复窗口内 WKWebView 的原生可见性并解除媒体挂起限制，不强制恢复原本暂停的音视频。
 func (darwinMediaController) ResumeAll(win *mygo.Window) {
 	for _, webView := range collectWindowWebViews(win) {
+		webView.Send(selSetHidden, uintptr(0))
 		if objc.Send[bool](webView, selRespondsToSelector, selSetAllMediaPlaybackSusp) {
 			webView.Send(selSetAllMediaPlaybackSusp, uintptr(0), uintptr(0))
 		}

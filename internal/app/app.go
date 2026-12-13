@@ -84,7 +84,11 @@ func start(target string) {
 
 	if err := session.Start(dir, target); err != nil {
 		mygo.App.Quit()
+		return
 	}
+	// 单实例锁已获取，且后台 CheckStartup 的主线程回调不会早于当前函数返回执行；
+	// 先创建唯一主窗口外壳、托盘与窗口快捷键，验证通过前绝不初始化浏览器或网页。
+	rt.initMainShell(state)
 }
 
 // startWithoutAppLock 保留 Windows 和 Linux 的原有启动与运行行为。
@@ -211,44 +215,94 @@ type darwinRuntime struct {
 	libWorker *orderedWorker
 	session   *Session
 
-	mainWin     *mygo.Window
-	controls    *desktop.Controller
-	dialog      *settings.Controller
-	pages       *browser.Browser
-	unlockWin   *mygo.Window
-	closingLock bool
+	mainWin              *mygo.Window
+	controls             *desktop.Controller
+	dialog               *settings.Controller
+	pages                *browser.Browser
+	trayErr              error
+	startupFinished      bool
+	pendingTemporaryShow bool
 }
 
-func (r *darwinRuntime) StartMain(target string) error {
-	state := cfg.LoadState(r.statePath, true)
+// initMainShell 创建唯一的主窗口外壳（初始隐藏）并提前接通托盘与窗口快捷键。
+// 验证通过前不创建 Browser、WebView，也不触发任何网页请求或受保护记录读取。
+func (r *darwinRuntime) initMainShell(state cfg.State) {
 	if state.Settings == nil {
 		defaults := cfg.DefaultSettings()
 		state.Settings = &defaults
 	}
-	// 以钥匙串和应用锁实际启用状态以及待清理隔离状态同步普通设置显示值；
-	// 首次记录读取在接入界面刷新通知后放到后台串行队列执行，避免在 UI 主线程等待钥匙串。
-	state.Settings.AppLockEnabled = r.lockMgr.Enabled()
-	if r.libMgr != nil {
-		state.Settings.HistoryEnabled = r.libMgr.HistoryEnabled()
-		state.Settings.BookmarksEnabled = r.libMgr.BookmarksEnabled()
-	}
-
-	var pages *browser.Browser
-	var dialog *settings.Controller
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title: "GhostFish", Hidden: true, Width: 960, Height: 720, StateKey: "main", AlwaysOnTop: true,
 		Opacity: state.Opacity, BackgroundColor: "light-dark(#f5f5f7, #1e1e1e)", TitleBarStyle: mygo.TitleBarHidden,
 		Content: ui.View(func(c *ui.Context) {
-			pages.View(c)
-			dialog.View(c)
+			if r.showingUnlock() {
+				r.session.UnlockController().View(c)
+				return
+			}
+			if r.pages != nil {
+				r.pages.View(c)
+			}
+			if r.dialog != nil {
+				r.dialog.View(c)
+			}
 		}),
 	})
 	controls := desktop.New(win, state, r.statePath)
 	controls.SetAppLockHooks(r.lockMgr, r.session.HandleQuickLock, r.session.RequestShowUnlock)
+	controls.SetAppLockDisplayHooks(r.session.HandleUnlockHidden, func() {
+		r.pendingTemporaryShow = true
+		r.session.RequestShowUnlockTemporary()
+	})
 	controls.SetLibraryHandler(r.libMgr)
 	controls.SetAsyncRunner(func(fn func()) { go fn() }, mygo.RunOnMain)
-	dialog = settings.New(controls)
-	pages = browser.New(win, dialog.Open)
+
+	win.OnShow(func() {
+		r.session.HandleMainWindowShown()
+	})
+	win.OnClose(func(e *mygo.CloseEvent) {
+		if r.session.IsResetRunning() {
+			e.PreventDefault()
+			r.session.MarkQuitAfterReset()
+			controls.HideLockedWindow()
+			return
+		}
+		if r.showingUnlock() {
+			r.session.HandleUnlockClosed()
+		}
+	})
+
+	r.mainWin = win
+	r.controls = controls
+	r.trayErr = controls.Start()
+}
+
+func (r *darwinRuntime) showingUnlock() bool {
+	return r.lockMgr.IsLocked() || r.session.IsUnlockActive() || r.pages == nil
+}
+
+func (r *darwinRuntime) finishStartupOnce() {
+	if r.startupFinished || r.controls == nil {
+		return
+	}
+	r.startupFinished = true
+	r.controls.FinishStartup(r.trayErr)
+}
+
+func (r *darwinRuntime) StartMain(target string) error {
+	if r.mainWin == nil || r.controls == nil {
+		r.initMainShell(cfg.LoadState(r.statePath, true))
+	}
+	// 以钥匙串和应用锁实际启用状态以及待清理隔离状态同步设置显示值，不重复注册托盘与已有快捷键。
+	histOn, bookOn := false, false
+	if r.libMgr != nil {
+		histOn = r.libMgr.HistoryEnabled()
+		bookOn = r.libMgr.BookmarksEnabled()
+	}
+	r.controls.SyncAppLockState(r.lockMgr.Enabled(), histOn, bookOn)
+
+	win := r.mainWin
+	dialog := settings.New(r.controls)
+	pages := browser.New(win, dialog.Open)
 	pages.SetLibrary(r.libMgr)
 	// 使用非阻塞 win.Update 投递主线程 UI 回调，避免 OnWillQuit 调用 libWorker.close() 时与主线程互等。
 	dispatchLibraryMain := func(fn func()) {
@@ -271,20 +325,15 @@ func (r *darwinRuntime) StartMain(target string) error {
 		win.Close()
 		return err
 	}
-	// 主窗口显示事件二次把关：锁定期间即使系统尝试恢复主窗口，也立即隐藏并引导至解锁界面。
-	win.OnShow(func() {
-		r.session.HandleMainWindowShown()
-	})
-	r.mainWin = win
-	r.controls = controls
 	r.dialog = dialog
 	r.pages = pages
 
-	trayErr := controls.Start()
 	pages.LoadStartup(target)
-	controls.ShowStartup()
+	// 先结束任何临时 100% 解锁显示并恢复保存的不透明度，再切换主窗口进入浏览界面。
+	r.controls.UnlockColdStart()
 	pages.FocusAddress()
-	controls.FinishStartup(trayErr)
+	r.finishStartupOnce()
+	win.Invalidate()
 	return nil
 }
 
@@ -306,11 +355,18 @@ func (r *darwinRuntime) LockMain() {
 }
 
 func (r *darwinRuntime) UnlockMain(showMain bool) {
+	// 网页出现前必须先结束临时 100% 解锁显示并恢复当前保存的不透明度。
+	if r.controls != nil {
+		r.controls.EndTemporaryUnlock()
+	}
 	if r.pages != nil {
 		r.pages.UnlockSession()
 	}
 	if r.controls != nil {
 		r.controls.UnlockForAppLock(showMain)
+	}
+	if r.mainWin != nil && !r.mainWin.IsDestroyed() {
+		r.mainWin.Invalidate()
 	}
 }
 
@@ -333,52 +389,29 @@ func (r *darwinRuntime) SyncAppLockDisabled() {
 	}
 }
 
-func (r *darwinRuntime) ShowUnlock(ctrl *UnlockViewController, _ bool, onClose func()) {
-	if r.unlockWin != nil && !r.unlockWin.IsDestroyed() {
-		r.unlockWin.SetOpacity(1.0)
-		r.unlockWin.SetIgnoreMouseEvents(false)
-		r.unlockWin.Show()
-		mygo.App.Focus()
-		r.unlockWin.Focus()
-		r.unlockWin.Invalidate()
-		return
+func (r *darwinRuntime) ShowUnlock(_ *UnlockViewController, _ bool, _ func()) {
+	temporary := r.pendingTemporaryShow
+	r.pendingTemporaryShow = false
+	if r.controls != nil {
+		r.controls.ShowLockedWindow(temporary)
 	}
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title: "GhostFish — 解锁", Width: 420, Height: 340, AlwaysOnTop: true,
-		Opacity: 1.0, BackgroundColor: "light-dark(#f5f5f7, #1e1e1e)",
-		Content: ui.View(ctrl.View),
-	})
-	win.SetOpacity(1.0)
-	win.SetIgnoreMouseEvents(false)
-	win.OnClosed(func() {
-		if r.unlockWin == win {
-			r.unlockWin = nil
-		}
-		if !r.closingLock && onClose != nil {
-			onClose()
-		}
-	})
-	r.unlockWin = win
-	win.Show()
-	mygo.App.Focus()
-	win.Focus()
+	r.finishStartupOnce()
+	if r.mainWin != nil && !r.mainWin.IsDestroyed() {
+		r.mainWin.Invalidate()
+	}
 }
 
 func (r *darwinRuntime) InvalidateUnlock() {
-	if r.unlockWin != nil && !r.unlockWin.IsDestroyed() {
-		r.unlockWin.Invalidate()
+	if r.mainWin != nil && !r.mainWin.IsDestroyed() {
+		r.mainWin.Invalidate()
 	}
 }
 
+// CloseUnlock 在单主窗模式下只刷新内容切换回浏览界面，绝不关闭主窗口。
 func (r *darwinRuntime) CloseUnlock() {
-	if r.unlockWin == nil {
-		return
+	if r.mainWin != nil && !r.mainWin.IsDestroyed() {
+		r.mainWin.Invalidate()
 	}
-	win := r.unlockWin
-	r.unlockWin = nil
-	r.closingLock = true
-	win.Close()
-	r.closingLock = false
 }
 
 func (r *darwinRuntime) Quit() {

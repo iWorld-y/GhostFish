@@ -89,9 +89,9 @@ func (a *Controller) canClickThrough() bool {
 	return a.shortcutAvailable(cfg.ShortcutThrough)
 }
 
-// applyClickThrough 把生效的穿透状态同步到窗口，设置打开时保持窗口可操作。
+// applyClickThrough 把生效的穿透状态同步到窗口，锁定或设置打开时保持窗口可操作。
 func (a *Controller) applyClickThrough() {
-	a.setIgnoreMouse(a.st.ClickThrough && !a.settingsOpen && a.canClickThrough())
+	a.setIgnoreMouse(!a.locked && a.st.ClickThrough && !a.settingsOpen && a.canClickThrough())
 	a.syncTrayMenu()
 }
 
@@ -148,6 +148,9 @@ func (a *Controller) setTrayAvailable(available bool) {
 		if a.locked {
 			if !a.shortcutAvailable(cfg.ShortcutHidden) {
 				a.requestUnlockDisplay()
+			} else if a.windowShown() && a.st.Opacity == 0 && !a.tempUnlockVisible {
+				a.tempUnlockVisible = true
+				a.setOpacity(1.0)
 			}
 			a.warnTrayUnavailable("托盘宿主或图标不可用")
 			a.syncTrayMenu()

@@ -97,6 +97,16 @@ func (m *shortcutManager) unregisterQuickLock() {
 	m.quickLockSuspended = false
 }
 
+// ensureQuickLockRegistered 在钥匙串判定应用锁已启用但普通配置缺失时补齐快速锁定键注册。
+func (m *shortcutManager) ensureQuickLockRegistered(binding cfg.ShortcutBinding) error {
+	m.quickLockEnabled = true
+	m.quickLockBinding = binding
+	if m.quickLockRegistered || m.suppressed {
+		return nil
+	}
+	return m.bindQuickLock(binding)
+}
+
 // suspend 录入期间暂时释放已有组合，避免系统拦截当前快捷键或触发快速锁定。
 func (m *shortcutManager) suspend() [4]bool {
 	previous := m.registered

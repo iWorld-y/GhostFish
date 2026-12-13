@@ -373,8 +373,8 @@ func TestUnlockViewUIResetCancelConfirmAndKeychainError(t *testing.T) {
 		t.Fatalf("解锁界面标题缺失：%v", tester.Texts())
 	}
 
-	// 点忘记密码 -> 展示不可恢复警告 -> 点取消保持锁定且不清理。
-	if err := tester.Click("忘记密码并重置…"); err != nil {
+	// 点忘记密码？ -> 原地展示不可恢复警告 -> 点取消保持锁定且不清理。
+	if err := tester.Click("忘记密码？"); err != nil {
 		t.Fatal(err)
 	}
 	if !tester.HasText("无法恢复") || !tester.HasText("历史记录") {
@@ -387,8 +387,8 @@ func TestUnlockViewUIResetCancelConfirmAndKeychainError(t *testing.T) {
 		t.Fatal("取消重置不应修改数据或解除锁定")
 	}
 
-	// 再次点忘记密码并明确确认重置 -> 清理数据、关闭应用锁、从空白页开始（丢弃启动网址）。
-	if err := tester.Click("忘记密码并重置…"); err != nil {
+	// 再次点忘记密码？并明确确认重置 -> 清理数据、关闭应用锁、从空白页开始（丢弃启动网址）。
+	if err := tester.Click("忘记密码？"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tester.Click("确认清空并重置"); err != nil {
@@ -474,11 +474,11 @@ func TestAsyncUnlockCloseCancelDuplicateShowSleepAndMissingEntry(t *testing.T) {
 		t.Fatalf("验证途中休眠后迟到回调不得解锁：mainVisible=%v locked=%v", main.visible, mgr.IsLocked())
 	}
 
-	// 4. 锁定期间系统直接触发主窗口显示（OnShow）-> 立刻隐藏主窗口并转为解锁界面。
+	// 4. 锁定期间系统意外触发主窗口显示（OnShow）-> 主窗口保持锁定并切到主窗解锁页（不显示网页）。
 	main.visible = true
 	sess.HandleMainWindowShown()
-	if main.visible || !unlock.visible {
-		t.Fatalf("锁定期间 OnShow 必须立刻隐藏主窗口并显示解锁界面：mainVisible=%v unlockVisible=%v", main.visible, unlock.visible)
+	if !mgr.IsLocked() || !sess.IsUnlockActive() || !unlock.visible {
+		t.Fatalf("锁定期间 OnShow 必须保证主窗展示解锁页且保持锁定：locked=%v active=%v unlockVisible=%v", mgr.IsLocked(), sess.IsUnlockActive(), unlock.visible)
 	}
 
 	// 5. 缺失任何显示入口时关闭运行中解锁窗口 -> 直接退出应用，不留下不可恢复进程。
@@ -1038,6 +1038,264 @@ func TestInitialAsyncLibraryReloadNotifiesUIAndDoesNotOverwriteNewSession(t *tes
 		}
 		if atomic.LoadInt32(&staleRefresh) != 0 {
 			t.Fatalf("旧初始读取过期后不应触发新会话的刷新回调：count=%d", atomic.LoadInt32(&staleRefresh))
+		}
+	})
+}
+
+func TestUnlockViewPureWhiteInDarkModeCompactLayoutFocusAndEnterSubmit(t *testing.T) {
+	ctrl := &UnlockViewController{}
+	var submitted string
+	ctrl.OnSubmit = func(pw string) { submitted = pw }
+	ctrl.Prepare(applock.StartupStatus{NeedsUnlock: true})
+
+	// 1. 深色模式下背景依然必须为纯白 #ffffff，表单紧凑居中约 278px 宽，自动聚焦密码并支持回车提交。
+	tester := ui.NewTester(ctrl.View, 960, 720)
+	tester.SetDark(true)
+	tester.Frame()
+
+	img := tester.Image()
+	corner := img.RGBAAt(8, 8)
+	if corner.R != 255 || corner.G != 255 || corner.B != 255 || corner.A != 255 {
+		t.Fatalf("深色模式下解锁页背景必须保持纯白 #ffffff，实际像素=%+v", corner)
+	}
+	if !tester.HasText("GhostFish 已锁定") || !tester.HasText("解锁") || !tester.HasText("忘记密码？") {
+		t.Fatalf("解锁页缺少必需文案：%v", tester.Texts())
+	}
+	inputRect, ok := tester.Find("独立密码")
+	if !ok {
+		t.Fatal("未找到密码输入框")
+	}
+	if inputRect.W < 260 || inputRect.W > 296 {
+		t.Fatalf("正常窗口下紧凑表单宽度应约 278px，实际输入框宽=%v", inputRect.W)
+	}
+	// 验证表单水平居中。
+	centerDiff := (inputRect.X + inputRect.W/2) - 960.0/2
+	if centerDiff < -8 || centerDiff > 8 {
+		t.Fatalf("解锁表单应水平居中：x=%v w=%v", inputRect.X, inputRect.W)
+	}
+	if !tester.Focused("独立密码") {
+		t.Fatal("解锁页首次显示时密码框应自动聚焦")
+	}
+	tester.Type("secret-enter")
+	tester.Key(0, ui.KeyEnter)
+	if submitted != "secret-enter" || !ctrl.Busy || ctrl.Password != "" {
+		t.Fatalf("回车提交密码失败：submitted=%q busy=%v pw=%q", submitted, ctrl.Busy, ctrl.Password)
+	}
+
+	// 2. 适配小窗尺寸：不崩溃且控件完整可见，原地确认重置与取消正常工作。
+	ctrl.Prepare(applock.StartupStatus{NeedsUnlock: true})
+	tester.SetSize(300, 260)
+	tester.Frame()
+	smallCorner := tester.Image().RGBAAt(4, 4)
+	if smallCorner.R != 255 || smallCorner.G != 255 || smallCorner.B != 255 {
+		t.Fatalf("小窗深色模式下背景仍须纯白：%+v", smallCorner)
+	}
+	if err := tester.Click("忘记密码？"); err != nil {
+		t.Fatalf("小窗下点击忘记密码？失败：%v", err)
+	}
+	if !tester.HasText("确认清空并重置") || !tester.HasText("取消") {
+		t.Fatalf("原地重置确认控件缺失：%v", tester.Texts())
+	}
+	if err := tester.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.Focused("独立密码") {
+		t.Fatal("取消重置后密码框应重新聚焦")
+	}
+}
+
+func TestHideLockedMainWindowCancelsPendingVerifyAndPreservesConfirmedReset(t *testing.T) {
+	t.Run("验证完成前隐藏主窗口清空输入并忽略过期结果且不退出应用", func(t *testing.T) {
+		dir := t.TempDir()
+		store := newMemSecrets()
+		setup := applock.New(applock.Options{
+			DataDir:   dir,
+			Secrets:   store,
+			KDFParams: applock.KDFParams{Time: 1, Memory: 4 * 1024, Threads: 1},
+		})
+		setup.CheckStartup()
+		if err := setup.Enable("pw-hide"); err != nil {
+			t.Fatal(err)
+		}
+
+		sess, mgr, main, unlock := newLockedTestSession(t, dir, store)
+		if err := sess.Start(dir, ""); err != nil {
+			t.Fatal(err)
+		}
+		sess.UnlockController().Password = "pw-hide"
+		sess.UnlockController().Submit()
+
+		unlock.syncRun = false
+		unlock.asyncMain = true
+		sess.HandleQuickLock()
+		sess.RequestShowUnlock()
+
+		// 提交正确密码后在后台/主线程回调完成前隐藏主窗口。
+		sess.UnlockController().Password = "pw-hide"
+		sess.UnlockController().Submit()
+		sess.HandleUnlockHidden()
+
+		if sess.UnlockController().Password != "" || sess.UnlockController().Busy {
+			t.Fatalf("隐藏主窗后必须清空密码并取消 Busy：pw=%q busy=%v", sess.UnlockController().Password, sess.UnlockController().Busy)
+		}
+		if unlock.quitCount != 0 {
+			t.Fatalf("隐藏主窗不应退出应用：quit=%d", unlock.quitCount)
+		}
+
+		// 放行迟到的后台验证与主线程回调：必须保持锁定且不显示网页。
+		for unlock.runOneBg() {
+		}
+		for unlock.runOneMain() {
+		}
+		if !mgr.IsLocked() || main.visible {
+			t.Fatalf("隐藏后过期验证结果不得解锁或显示网页：locked=%v mainVisible=%v", mgr.IsLocked(), main.visible)
+		}
+	})
+
+	t.Run("确认重置途中隐藏主窗口仍完成必要收尾且不自动展示", func(t *testing.T) {
+		dir := t.TempDir()
+		store := newMemSecrets()
+		setup := applock.New(applock.Options{
+			DataDir:   dir,
+			Secrets:   store,
+			KDFParams: applock.KDFParams{Time: 1, Memory: 4 * 1024, Threads: 1},
+		})
+		setup.CheckStartup()
+		if err := setup.Enable("pw-hide-reset"); err != nil {
+			t.Fatal(err)
+		}
+
+		sess, mgr, main, unlock := newLockedTestSession(t, dir, store)
+		if err := sess.Start(dir, ""); err != nil {
+			t.Fatal(err)
+		}
+		sess.UnlockController().Password = "pw-hide-reset"
+		sess.UnlockController().Submit()
+
+		unlock.syncRun = false
+		unlock.asyncMain = true
+		sess.HandleQuickLock()
+		sess.RequestShowUnlock()
+		sess.UnlockController().RequestResetConfirm()
+		sess.UnlockController().ConfirmReset()
+
+		// 重置进行中隐藏主窗口。
+		sess.HandleUnlockHidden()
+		for unlock.runOneBg() {
+		}
+		for unlock.runOneMain() {
+		}
+
+		if mgr.Enabled() || mgr.IsLocked() {
+			t.Fatalf("隐藏主窗后已确认重置仍应完成：enabled=%v locked=%v", mgr.Enabled(), mgr.IsLocked())
+		}
+		if main.resetBlankCalls != 1 || main.disabledSynced != 1 {
+			t.Fatalf("必须执行丢弃旧标签与同步开关：resetBlank=%d syncDisabled=%d", main.resetBlankCalls, main.disabledSynced)
+		}
+		if main.visible || unlock.quitCount != 0 {
+			t.Fatalf("隐藏后完成重置不得自动展示也不应退出运行中应用：visible=%v quit=%d", main.visible, unlock.quitCount)
+		}
+	})
+}
+
+func TestStartupErrorRetryPreservedAcrossHideSleepAndTempShow(t *testing.T) {
+	t.Run("钥匙串不可用重试页在隐藏再显示、休眠唤醒与 0% 托盘临时显示后保持原状，恢复后可重试进入", func(t *testing.T) {
+		dir := t.TempDir()
+		store := newMemSecrets()
+		setup := applock.New(applock.Options{
+			DataDir:   dir,
+			Secrets:   store,
+			KDFParams: applock.KDFParams{Time: 1, Memory: 4 * 1024, Threads: 1},
+		})
+		setup.CheckStartup()
+		if err := setup.Enable("pw-retry-ok"); err != nil {
+			t.Fatal(err)
+		}
+
+		// 冷启动时钥匙串暂时不可用。
+		store.getErr = errors.New("keychain locked")
+		sess, mgr, main, unlock := newLockedTestSession(t, dir, store)
+		if err := sess.Start(dir, "https://after-retry.example.com/"); err != nil {
+			t.Fatal(err)
+		}
+		ctrl := sess.UnlockController()
+		if !ctrl.KeychainUnavailable || ctrl.StatusText == "" {
+			t.Fatalf("预期进入钥匙串不可用重试页：unavail=%v status=%q", ctrl.KeychainUnavailable, ctrl.StatusText)
+		}
+		origStatus := ctrl.StatusText
+
+		// 1. 按 ⌘⇧H 隐藏主窗后再显示：必须保留重试页和原错误说明，不得降级为普通密码页。
+		sess.HandleUnlockHidden()
+		if unlock.quitCount != 0 {
+			t.Fatalf("隐藏重试页不应退出应用：quit=%d", unlock.quitCount)
+		}
+		sess.RequestShowUnlock()
+		if !ctrl.KeychainUnavailable || ctrl.StatusText != origStatus {
+			t.Fatalf("隐藏再显示后丢失钥匙串重试页：unavail=%v status=%q want=%q", ctrl.KeychainUnavailable, ctrl.StatusText, origStatus)
+		}
+		tester := ui.NewTester(ctrl.View, 600, 400)
+		if !tester.HasText("重试") || tester.HasText("解锁") {
+			t.Fatalf("隐藏再显示后应仍为重试页而非密码页：%v", tester.Texts())
+		}
+
+		// 2. 休眠再唤醒：仍保留重试页和原错误说明。
+		sess.HandleSuspend()
+		sess.HandleResume()
+		if !ctrl.KeychainUnavailable || ctrl.StatusText != origStatus {
+			t.Fatalf("休眠唤醒后丢失钥匙串重试页：unavail=%v status=%q want=%q", ctrl.KeychainUnavailable, ctrl.StatusText, origStatus)
+		}
+
+		// 3. 0% 托盘「临时显示解锁页」：不覆盖原错误说明，不切到密码框。
+		sess.RequestShowUnlockTemporary()
+		if !ctrl.KeychainUnavailable || ctrl.StatusText != origStatus {
+			t.Fatalf("托盘临时显示不应覆盖钥匙串重试说明：unavail=%v status=%q want=%q", ctrl.KeychainUnavailable, ctrl.StatusText, origStatus)
+		}
+
+		// 4. 钥匙串恢复可用后点击「重试」：正常切到密码页，输入正确密码可进入浏览器。
+		store.getErr = nil
+		testerRetry := ui.NewTester(ctrl.View, 600, 400)
+		if err := testerRetry.Click("重试"); err != nil {
+			t.Fatalf("点击重试失败：%v", err)
+		}
+		if ctrl.KeychainUnavailable || ctrl.Corrupted {
+			t.Fatalf("重试成功后应退出错误重试页：unavail=%v corrupted=%v", ctrl.KeychainUnavailable, ctrl.Corrupted)
+		}
+		ctrl.Password = "pw-retry-ok"
+		ctrl.Submit()
+		if mgr.IsLocked() || len(main.startedTargets) != 1 || main.startedTargets[0] != "https://after-retry.example.com/" {
+			t.Fatalf("恢复后重试并解锁应正常进入浏览器：locked=%v targets=%v", mgr.IsLocked(), main.startedTargets)
+		}
+	})
+
+	t.Run("条目损坏重试页在隐藏再显示与临时显示后保持原状，主窗关闭正常退出", func(t *testing.T) {
+		dir := t.TempDir()
+		store := newMemSecrets()
+		store.items[applock.DefaultKeychainKey] = []byte("not-valid-json")
+
+		sess, _, main, unlock := newLockedTestSession(t, dir, store)
+		if err := sess.Start(dir, ""); err != nil {
+			t.Fatal(err)
+		}
+		ctrl := sess.UnlockController()
+		if !ctrl.Corrupted || ctrl.StatusText == "" {
+			t.Fatalf("预期进入损坏错误重试页：corrupted=%v status=%q", ctrl.Corrupted, ctrl.StatusText)
+		}
+		origStatus := ctrl.StatusText
+
+		sess.HandleUnlockHidden()
+		sess.RequestShowUnlock()
+		if !ctrl.Corrupted || ctrl.StatusText != origStatus {
+			t.Fatalf("隐藏再显示后丢失损坏重试页：corrupted=%v status=%q want=%q", ctrl.Corrupted, ctrl.StatusText, origStatus)
+		}
+		sess.RequestShowUnlockTemporary()
+		if !ctrl.Corrupted || ctrl.StatusText != origStatus {
+			t.Fatalf("临时显示后不应覆盖损坏说明：corrupted=%v status=%q want=%q", ctrl.Corrupted, ctrl.StatusText, origStatus)
+		}
+
+		// 通过主窗口实际关闭路径退出，不启动浏览器。
+		sess.HandleUnlockClosed()
+		if unlock.quitCount != 1 || len(main.startedTargets) != 0 {
+			t.Fatalf("主窗口关闭应退出应用且不启动浏览器：quit=%d targets=%v", unlock.quitCount, main.startedTargets)
 		}
 	})
 }

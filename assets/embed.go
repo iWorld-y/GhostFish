@@ -1,7 +1,12 @@
-// Package assets 提供应用内使用的托盘图标。
+// Package assets 提供应用内使用的托盘图标与彩色应用图标。
 package assets
 
 import _ "embed"
+
+// AppIcon 是主窗口解锁页使用的彩色应用图标。
+//
+//go:embed logo/ghostfish-color.png
+var AppIcon []byte
 
 // TrayIcon 是 macOS 和 Windows 使用的模板图标。
 //
