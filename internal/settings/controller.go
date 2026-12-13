@@ -13,6 +13,14 @@ import (
 // ErrClearConfirmationRequired 表示关闭历史或收藏前需要用户明确确认清空。
 var ErrClearConfirmationRequired = errors.New("需要确认清空后保存")
 
+// Tab 表示设置模态窗口当前选中的标签页。
+type Tab int
+
+const (
+	TabGeneral Tab = iota
+	TabPrivacy
+)
+
 // AppLockOperation 描述设置保存时对应用锁执行的动作。
 type AppLockOperation int
 
@@ -75,6 +83,7 @@ type Controller struct {
 	saving                   bool
 	saveSeq                  uint64
 	open, modalOpen, focus   bool
+	activeTab                Tab
 	errorText                string
 	recording                int
 	recordingFocus           bool
@@ -97,11 +106,26 @@ func (a *Controller) Open() {
 	a.saving = false
 	a.saveSeq++
 	a.Min, a.Max = strconv.Itoa(a.Draft.MinOpacity), strconv.Itoa(a.Draft.MaxOpacity)
+	a.activeTab = TabGeneral
 	a.errorText = ""
 	a.focus = true
 	a.recording = -1
 	a.open, a.modalOpen = true, true
 	a.host.SetSettingsOpen(true)
+}
+
+// ActiveTab 返回当前选中的设置标签页。
+func (a *Controller) ActiveTab() Tab { return a.activeTab }
+
+// SelectTab 切换设置标签页；若正在录入快捷键则先结束录入并恢复原注册，保留两页草稿且不触发保存或清空。
+func (a *Controller) SelectTab(tab Tab) {
+	if a.saving || tab == a.activeTab {
+		return
+	}
+	if a.recording >= 0 {
+		a.EndRecording()
+	}
+	a.activeTab = tab
 }
 
 // IsOpen 返回设置界面当前是否处于打开状态。
@@ -252,11 +276,17 @@ func (a *Controller) Close() {
 
 func (a *Controller) prepareSave() (cfg.Settings, AppLockChange, error) {
 	if a.recording >= 0 {
+		if a.recording == cfg.ShortcutQuickLock {
+			a.activeTab = TabPrivacy
+		} else {
+			a.activeTab = TabGeneral
+		}
 		return cfg.Settings{}, AppLockChange{}, fmt.Errorf("请先完成或取消快捷键录入")
 	}
 	low, lowErr := strconv.Atoi(strings.TrimSpace(a.Min))
 	high, highErr := strconv.Atoi(strings.TrimSpace(a.Max))
 	if lowErr != nil || highErr != nil {
+		a.activeTab = TabGeneral
 		return cfg.Settings{}, AppLockChange{}, fmt.Errorf("请输入 0%% 至 100%% 的整数，且下限不能大于上限")
 	}
 	draft := a.Draft
@@ -266,16 +296,22 @@ func (a *Controller) prepareSave() (cfg.Settings, AppLockChange, error) {
 	// 先完成全部字段与应用锁密码校验，再进入清空确认，避免其他字段无效时误导或删除数据。
 	lockChange, err := a.buildAppLockChange(draft)
 	if err != nil {
+		a.activeTab = TabPrivacy
 		return cfg.Settings{}, AppLockChange{}, err
 	}
 	if err := cfg.ValidateSettings(draft); err != nil {
+		if tab, ok := tabForError(err); ok {
+			a.activeTab = tab
+		}
 		return cfg.Settings{}, AppLockChange{}, err
 	}
 	pendingHist, pendingBook := a.pendingCleanup()
 	if draft.HistoryEnabled && pendingHist {
+		a.activeTab = TabPrivacy
 		return cfg.Settings{}, AppLockChange{}, fmt.Errorf("历史记录上次清空尚未完成，请先重试清理后再开启")
 	}
 	if draft.BookmarksEnabled && pendingBook {
+		a.activeTab = TabPrivacy
 		return cfg.Settings{}, AppLockChange{}, fmt.Errorf("收藏夹上次清空尚未完成，请先重试清理后再开启")
 	}
 
@@ -364,9 +400,48 @@ func (a *Controller) finishSaveResult(err error) {
 		if pb {
 			a.Draft.BookmarksEnabled = false
 		}
+		if ph || pb {
+			a.activeTab = TabPrivacy
+		} else if tab, ok := tabForError(err); ok {
+			a.activeTab = tab
+		}
 		return
 	}
 	a.Close()
+}
+
+func tabForError(err error) (Tab, bool) {
+	if err == nil {
+		return TabGeneral, false
+	}
+	msg := err.Error()
+	for _, kw := range []string{
+		cfg.QuickLockShortcutLabel,
+		"应用锁",
+		"独立密码",
+		"原密码",
+		"新密码",
+		"密码",
+		"钥匙串",
+		"历史记录",
+		"收藏夹",
+		"清理",
+	} {
+		if strings.Contains(msg, kw) {
+			return TabPrivacy, true
+		}
+	}
+	for _, label := range cfg.ShortcutLabels {
+		if strings.Contains(msg, label) {
+			return TabGeneral, true
+		}
+	}
+	for _, kw := range []string{"0% 至 100%", "不透明度", "窗口拖动"} {
+		if strings.Contains(msg, kw) {
+			return TabGeneral, true
+		}
+	}
+	return TabGeneral, false
 }
 
 func (a *Controller) buildAppLockChange(draft cfg.Settings) (AppLockChange, error) {

@@ -27,58 +27,25 @@ func (a *Controller) View(c *ui.Context) {
 				ui.Text(c, "设置").FontSize(18).Bold().Grow(1)
 				ui.Button(c, "×").Label("关闭设置").OnClick(a.Close)
 			})
+			a.tabBar(c)
 			ui.Divider(c)
 			ui.Scroll(c).Shrink(1).Children(func() {
 				ui.Column(c).FillWidth().Gap(12).Children(func() {
-					ui.Text(c, "不透明度范围").Bold()
-					ui.Row(c).FillWidth().Gap(16).Children(func() {
-						ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
-							ui.Text(c, "下限")
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-								input := ui.TextInput(c.Key("min"), &a.Min).Label("不透明度下限").Grow(1).MinWidth(0)
-								if a.focus {
-									input.Focus()
-									a.focus = false
-								}
-								ui.Text(c, "%")
-							})
-						})
-						ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
-							ui.Text(c, "上限")
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-								ui.TextInput(c.Key("max"), &a.Max).Label("不透明度上限").Grow(1).MinWidth(0)
-								ui.Text(c, "%")
-							})
-						})
-					})
-					ui.Text(c, "快捷键").Bold()
-					ui.Text(c, shortcutSharingHint).FontSize(12).Wrap().TextColor(c.Theme().TextMuted)
-					for i, label := range cfg.ShortcutLabels {
-						i, label := i, label
-						a.shortcutRow(c, i, label, a.Draft.Shortcuts[i], !a.host.ShortcutAvailable(i), func(binding cfg.ShortcutBinding) {
-							a.Draft.Shortcuts[i] = binding
-						})
-						ui.Divider(c)
-					}
-					ui.Text(c, "窗口拖动修饰键").Bold()
-					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						ui.Checkbox(c, &a.Draft.DragModifiers.Command, "Command").Label("拖动修饰键 Command")
-						ui.Checkbox(c, &a.Draft.DragModifiers.Control, "Control").Label("拖动修饰键 Control")
-						ui.Checkbox(c, &a.Draft.DragModifiers.Option, "Option").Label("拖动修饰键 Option")
-						ui.Checkbox(c, &a.Draft.DragModifiers.Shift, "Shift").Label("拖动修饰键 Shift")
-					})
-					ui.Divider(c)
-					a.privacySection(c)
-					if a.host.RestoreError() != "" {
-						ui.Text(c, a.host.RestoreError()).Wrap().TextColor(c.Theme().Danger)
-					}
-					if a.saving {
-						ui.Text(c, "正在保存并核验密钥…").TextColor(c.Theme().TextMuted)
-					} else if a.errorText != "" {
-						ui.Text(c, a.errorText).Wrap().TextColor(c.Theme().Danger)
+					if a.activeTab == TabPrivacy {
+						a.privacySection(c)
+					} else {
+						a.generalSection(c)
 					}
 				})
 			})
+			if a.host.RestoreError() != "" {
+				ui.Text(c, a.host.RestoreError()).FontSize(12).Wrap().TextColor(c.Theme().Danger)
+			}
+			if a.saving {
+				ui.Text(c, "正在保存并核验密钥…").FontSize(12).TextColor(c.Theme().TextMuted)
+			} else if a.errorText != "" {
+				ui.Text(c, a.errorText).FontSize(12).Wrap().TextColor(c.Theme().Danger)
+			}
 			if a.confirmingClear {
 				targets := strings.Join(a.ClearTargets(), "和")
 				ui.Column(c).FillWidth().Gap(8).Children(func() {
@@ -101,6 +68,74 @@ func (a *Controller) View(c *ui.Context) {
 	if !a.modalOpen && a.open {
 		a.Close()
 	}
+}
+
+func (a *Controller) tabBar(c *ui.Context) {
+	theme := c.Theme()
+	ui.Row(c).FillWidth().Padding(3).Gap(4).Radius(8).Background(theme.Surface).Children(func() {
+		a.tabButton(c, TabGeneral, "常规", theme)
+		a.tabButton(c, TabPrivacy, "隐私与安全", theme)
+	})
+}
+
+func (a *Controller) tabButton(c *ui.Context, tab Tab, label string, theme *ui.Theme) {
+	active := a.activeTab == tab
+	btn := ui.ButtonBase(c.Key(tab)).Role(ui.RoleTab).Selected(active).
+		Grow(1).MinWidth(0).Height(28).Radius(6).
+		AlignItems(ui.Center).Justify(ui.Center).
+		Disabled(a.saving).
+		OnClick(func() { a.SelectTab(tab) })
+	if active {
+		btn.Background(theme.Background).BorderWidth(1).BorderColor(theme.Border)
+	}
+	btn.Children(func() {
+		txt := ui.Text(c, label).FontSize(13).SingleLine()
+		if active {
+			txt.Bold().TextColor(theme.Text)
+		} else {
+			txt.TextColor(theme.TextMuted)
+		}
+	})
+}
+
+func (a *Controller) generalSection(c *ui.Context) {
+	ui.Text(c, "不透明度范围").Bold()
+	ui.Row(c).FillWidth().Gap(16).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+			ui.Text(c, "下限")
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				input := ui.TextInput(c.Key("min"), &a.Min).Label("不透明度下限").Grow(1).MinWidth(0)
+				if a.focus {
+					input.Focus()
+					a.focus = false
+				}
+				ui.Text(c, "%")
+			})
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+			ui.Text(c, "上限")
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.TextInput(c.Key("max"), &a.Max).Label("不透明度上限").Grow(1).MinWidth(0)
+				ui.Text(c, "%")
+			})
+		})
+	})
+	ui.Text(c, "快捷键").Bold()
+	ui.Text(c, shortcutSharingHint).FontSize(12).Wrap().TextColor(c.Theme().TextMuted)
+	for i, label := range cfg.ShortcutLabels {
+		i, label := i, label
+		a.shortcutRow(c, i, label, a.Draft.Shortcuts[i], !a.host.ShortcutAvailable(i), func(binding cfg.ShortcutBinding) {
+			a.Draft.Shortcuts[i] = binding
+		})
+		ui.Divider(c)
+	}
+	ui.Text(c, "窗口拖动修饰键").Bold()
+	ui.Column(c).FillWidth().Gap(4).Children(func() {
+		ui.Checkbox(c, &a.Draft.DragModifiers.Command, "Command").Label("拖动修饰键 Command")
+		ui.Checkbox(c, &a.Draft.DragModifiers.Control, "Control").Label("拖动修饰键 Control")
+		ui.Checkbox(c, &a.Draft.DragModifiers.Option, "Option").Label("拖动修饰键 Option")
+		ui.Checkbox(c, &a.Draft.DragModifiers.Shift, "Shift").Label("拖动修饰键 Shift")
+	})
 }
 
 func (a *Controller) shortcutRow(c *ui.Context, index int, label string, current cfg.ShortcutBinding, unavailable bool, onCaptured func(cfg.ShortcutBinding)) {
@@ -140,7 +175,6 @@ func (a *Controller) shortcutRow(c *ui.Context, index int, label string, current
 }
 
 func (a *Controller) privacySection(c *ui.Context) {
-	ui.Text(c, "隐私与安全").Bold()
 	ui.Checkbox(c, &a.Draft.AppLockEnabled, "启用应用锁").Label("启用应用锁")
 	switch {
 	case !a.originalAppLockEnabled && a.Draft.AppLockEnabled:

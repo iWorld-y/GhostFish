@@ -385,7 +385,7 @@ const save = GF.button('保存', {
 | `internal/library/` | `Manager`、`NormalizeURL`、`RecordVisit`、`AddBookmark`、`ClearCategories` | 网址规范化与敏感参数整条跳过、500 条历史上限、独立加密文件（`history.enc`、`bookmarks.enc`）和待清理标记 |
 | `internal/browser/browser_ui_mac.go` | `macTabBar` | 标签栏右侧按开关显示当前页星标（宽 32）与共用列表入口（宽 32），紧邻设置按钮（宽 36），窄窗口保持拖动区与标签横向滚动 |
 | `internal/browser/library_ui.go` | `libraryPanelView`、`toggleCurrentTabBookmark`、`openLibraryEntry` | 共用历史/收藏模态面板、改名、单条删除、确认清空历史，以及复用无草稿空白标签或新建标签打开 |
-| `internal/settings/view.go` | `privacySection` | 设置模态内「隐私与安全」分组：应用锁、可自定义快速锁定键（默认 `⌘ ⇧ 1`，选用 `⌘ ⇧ Q` 时附 macOS 注销冲突提示）、历史与收藏独立开关、保存前清空确认与清理失败重试入口 |
+| `internal/settings/view.go` | `tabBar`、`generalSection`、`privacySection` | 设置模态顶部固定「常规」「隐私与安全」双标签页（默认「常规」，共用一份草稿、统一底部保存/取消/清空确认与跨页校验定位）；「隐私与安全」页包含应用锁与密码、快速锁定键（默认 `⌘ ⇧ 1`，选用 `⌘ ⇧ Q` 时提示 macOS 注销冲突）、历史与收藏开关及清理失败重试入口 |
 
 ### 11.2 入口、容量与清空约束
 
