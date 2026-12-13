@@ -31,9 +31,8 @@ func (a *Browser) addTab(view *mygo.WebView) *browserTab {
 	tab := a.tabs.add(view)
 	a.watchTabView(tab, view)
 	a.installAuthHandler(tab, view, "")
-	a.focusAddress = true
-	a.revealActiveTab = true
-	a.win.Invalidate()
+	a.requestFocusAddress()
+	a.requestRevealActiveTab()
 	a.syncAuthTab(previous)
 	return tab
 }
@@ -72,6 +71,7 @@ func (a *Browser) handleWillNavigate(tab *browserTab, view *mygo.WebView, event 
 	}
 	tab.authURL = event.URL
 	tab.authLoading = true
+	tab.syncBookmarkable()
 	// 旧版 WebKitGTK 的导航事件可能来自子框架，不能据此确认主文档。
 	tab.authMainFrame = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 	if view != nil {
@@ -86,6 +86,7 @@ func (a *Browser) handleDidNavigate(tab *browserTab, view *mygo.WebView, rawURL 
 	prevURL := tab.url
 	tab.authLoading = false
 	tab.authMainFrame = false
+	tab.syncBookmarkable()
 	changed := tab.commitPageLoad(rawURL)
 	if changed && a.tabs.active == tab {
 		a.focusAddress = false
@@ -108,11 +109,7 @@ func (a *Browser) handleDidNavigate(tab *browserTab, view *mygo.WebView, rawURL 
 			tab.navCandidateValid = true
 		}
 	}
-	if tab.observeURL(rawURL) || changed {
-		if a.win != nil {
-			a.win.Invalidate()
-		}
-	}
+	tab.observeURL(rawURL)
 }
 
 func (a *Browser) handleDidFinishLoad(tab *browserTab, view *mygo.WebView, finalURL string) {
@@ -120,9 +117,7 @@ func (a *Browser) handleDidFinishLoad(tab *browserTab, view *mygo.WebView, final
 		return
 	}
 	wasAuthIntermediate := tab.authPrompt != nil && tab.authPrompt.awaitingDenial
-	if tab.finishPageLoad(finalURL) && a.win != nil {
-		a.win.Invalidate()
-	}
+	tab.finishPageLoad(finalURL)
 	a.finishAuthLoad(tab, view, false)
 
 	// 仅在主文档完成加载、未锁定、未处于认证拒绝/等待态、且匹配导航代次与历史开关代次时记录最终网址。
@@ -174,9 +169,6 @@ func (a *Browser) handleDidFinishLoad(tab *browserTab, view *mygo.WebView, final
 			})
 		}
 	}
-	if a.win != nil {
-		a.win.Invalidate()
-	}
 }
 
 func (a *Browser) dispatchVisitTitleUpdate(lib *library.Manager, visitID uint64, canonical, rawTitle string, lockGen uint64) {
@@ -207,10 +199,7 @@ func (a *Browser) handleDidFailLoad(tab *browserTab, view *mygo.WebView, message
 	}
 	if tab.failPageLoad(view, message) {
 		if a.tabs.active == tab {
-			a.focusAddress = true
-		}
-		if a.win != nil {
-			a.win.Invalidate()
+			a.requestFocusAddress()
 		}
 	}
 	a.finishAuthLoad(tab, view, true)
@@ -225,14 +214,11 @@ func (a *Browser) handleTitleUpdated(tab *browserTab, view *mygo.WebView, rawTit
 	if title == "" {
 		title = "新标签页"
 	}
-	tab.title = title
+	tab.setTitle(title)
 	tab.navPageTitle = clean
 	tab.navTitleTracking = true
 	if a.library != nil && tab.lastVisitID != 0 && tab.lastVisitURL != "" {
 		a.dispatchVisitTitleUpdate(a.library, tab.lastVisitID, tab.lastVisitURL, rawTitle, a.lockGeneration.Load())
-	}
-	if a.win != nil {
-		a.win.Invalidate()
 	}
 }
 
@@ -243,11 +229,10 @@ func (a *Browser) replaceTabView(tab *browserTab) error {
 		return err
 	}
 	old := tab.view
-	tab.view = view
+	tab.setView(view)
 	a.watchTabView(tab, view)
 	a.installAuthHandler(tab, view, "")
 	old.Destroy()
-	a.win.Invalidate()
 	return nil
 }
 
@@ -258,12 +243,15 @@ func (a *Browser) selectTab(tab *browserTab) {
 		return
 	}
 	tab.setFocused(false)
-	if tab.openedPage {
+	if tab.openedPage && tab.view != nil {
 		tab.updateURL(tab.view.Page().URL())
 	}
-	a.focusAddress = tab.showsAddress()
-	a.revealActiveTab = true
-	a.win.Invalidate()
+	if tab.showsAddress() {
+		a.requestFocusAddress()
+	} else {
+		a.focusAddress = false
+	}
+	a.requestRevealActiveTab()
 	a.syncAuthTab(previous)
 }
 
@@ -277,22 +265,29 @@ func (a *Browser) closeTab(tab *browserTab) {
 		return
 	}
 	view := tab.view
-	tab.view = nil
-	view.Destroy()
+	tab.setView(nil)
+	if view != nil {
+		view.Destroy()
+	}
 	if last {
-		a.win.Close()
+		if a.win != nil {
+			a.win.Close()
+		}
 		return
 	}
 	if wasActive {
 		active := a.tabs.active
 		active.setFocused(false)
-		if active.openedPage {
+		if active.openedPage && active.view != nil {
 			active.updateURL(active.view.Page().URL())
 		}
-		a.focusAddress = active.showsAddress()
-		a.revealActiveTab = true
+		if active.showsAddress() {
+			a.requestFocusAddress()
+		} else {
+			a.focusAddress = false
+		}
+		a.requestRevealActiveTab()
 	}
-	a.win.Invalidate()
 	a.syncAuthTab(previous)
 }
 
@@ -305,7 +300,7 @@ func (a *Browser) submitAddress(tab *browserTab) {
 		if !tab.openedPage || tab.openingFirstPage {
 			if err := a.replaceTabView(tab); err != nil {
 				tab.view.Page().Stop()
-				tab.errorText = fmt.Sprintf("重试失败：%v", err)
+				tab.setErrorText(fmt.Sprintf("重试失败：%v", err))
 				return
 			}
 		} else {
@@ -313,18 +308,20 @@ func (a *Browser) submitAddress(tab *browserTab) {
 		}
 	}
 	if strings.TrimSpace(tab.input) == "" {
-		tab.errorText = ""
+		tab.setErrorText("")
 		return
 	}
 	rawURL, err := parseURL(tab.input)
 	if err != nil {
-		tab.errorText = err.Error()
+		tab.setErrorText(err.Error())
 		return
 	}
-	tab.updateURL(tab.view.Page().URL())
-	tab.input = rawURL
+	if tab.view != nil {
+		tab.updateURL(tab.view.Page().URL())
+	}
+	tab.setInput(rawURL)
 	tab.editing = true
-	tab.errorText = ""
+	tab.setErrorText("")
 	a.startNavigation(tab, rawURL, false)
 }
 
@@ -342,6 +339,7 @@ func (a *Browser) startNavigation(tab *browserTab, rawURL string, startup bool) 
 	tab.authLoading = true
 	tab.pending = true
 	tab.startPageLoad(rawURL, startup)
+	tab.syncBookmarkable()
 	ctx, cancel := context.WithCancel(context.Background())
 	tab.cancelNavigation = cancel
 	go func() {
@@ -362,10 +360,8 @@ func (a *Browser) startNavigation(tab *browserTab, rawURL string, startup bool) 
 			if err := a.loadAuthURL(tab, rawURL); err != nil {
 				tab.authLoading = false
 				tab.authMainFrame = false
+				tab.syncBookmarkable()
 				tab.failPageLoad(view, fmt.Sprintf("载入网址失败：%v", err))
-			}
-			if a.win != nil {
-				a.win.Invalidate()
 			}
 		})
 	}()
@@ -388,8 +384,8 @@ func (a *Browser) scheduleAddressPoll(generation uint64) {
 			if a.locked.Load() || generation != a.pollGeneration || !a.win.IsVisible() {
 				return
 			}
-			if tab := a.tabs.active; tab != nil && tab.observeURL(tab.view.Page().URL()) {
-				a.win.Invalidate()
+			if tab := a.tabs.active; tab != nil && tab.view != nil {
+				tab.observeURL(tab.view.Page().URL())
 			}
 			a.scheduleAddressPoll(generation)
 		})

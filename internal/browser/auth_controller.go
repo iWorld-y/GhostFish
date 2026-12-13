@@ -12,6 +12,7 @@ import (
 	"ghostfish/internal/auth"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 // preparedAuth 只在当前导航中持有对应保护空间的临时凭据。
@@ -40,6 +41,53 @@ type authPrompt struct {
 	awaitingDenial   bool
 	queuedCredential *mygo.AuthResponse
 	queuedVerified   bool
+
+	signalsInit bool
+	usernameSig *ui.Signal[string]
+	passwordSig *ui.Signal[string]
+	errorSig    *ui.Signal[string]
+	busySig     *ui.Signal[bool]
+}
+
+func (p *authPrompt) ensureSignals() {
+	if p.signalsInit {
+		return
+	}
+	p.signalsInit = true
+	p.usernameSig = ui.NewSignal(p.username)
+	p.passwordSig = ui.NewSignal(p.password)
+	p.errorSig = ui.NewSignal(p.errorText)
+	p.busySig = ui.NewSignal(p.busy)
+}
+
+func (p *authPrompt) usernameSignal() *ui.Signal[string] {
+	p.ensureSignals()
+	return p.usernameSig
+}
+
+func (p *authPrompt) passwordSignal() *ui.Signal[string] {
+	p.ensureSignals()
+	return p.passwordSig
+}
+
+func (p *authPrompt) errorSignal() *ui.Signal[string] {
+	p.ensureSignals()
+	return p.errorSig
+}
+
+func (p *authPrompt) busySignal() *ui.Signal[bool] {
+	p.ensureSignals()
+	return p.busySig
+}
+
+func (p *authPrompt) syncSignals() {
+	if !p.signalsInit {
+		return
+	}
+	p.usernameSig.Set(p.username)
+	p.passwordSig.Set(p.password)
+	p.errorSig.Set(p.errorText)
+	p.busySig.Set(p.busy)
 }
 
 // authHooks 让认证流程的外部依赖可在隔离测试中替换。
@@ -87,14 +135,13 @@ func (a *Browser) showAuth(p *authPrompt) {
 		return
 	}
 	p.ready = true
+	p.syncSignals()
+	p.tab.syncAuthPrompt()
 	if a.tabs.active != p.tab {
 		return
 	}
 	if a.authHooks != nil && a.authHooks.show != nil {
 		a.authHooks.show(p)
-	}
-	if a.win != nil {
-		a.win.Invalidate()
 	}
 }
 
@@ -247,6 +294,7 @@ func (a *Browser) handleAuthChallenge(tab *browserTab, view *mygo.WebView, req m
 	p := &authPrompt{tab: tab, view: view, generation: tab.generation, url: tab.authURL,
 		need: need, ctx: ctx, cancel: cancel, awaitingDenial: true}
 	tab.authPrompt = p
+	tab.syncBookmarkable()
 	tried := prepared != nil && sameAuthOrigin(prepared.url, p.url) &&
 		strings.EqualFold(prepared.need.Host, req.Host) && prepared.need.Realm == req.Realm
 	if tried && prepared.credential != nil && prepared.attempts > 0 {
@@ -331,24 +379,29 @@ func (a *Browser) retryAuth(p *authPrompt, cred *mygo.AuthResponse, verified boo
 	if p.awaitingDenial {
 		p.queuedCredential = cred
 		p.queuedVerified = verified
+		p.syncSignals()
 		return
 	}
 	p.tab.authPrepared = &preparedAuth{need: p.need, url: p.url, credential: cred, verified: verified}
 	p.tab.authURL = p.url
 	p.tab.authLoading = true
 	p.tab.authMainFrame = true
+	p.tab.syncBookmarkable()
 	if err := a.loadAuthURL(p.tab, p.url); err != nil {
+		p.tab.authLoading = false
 		p.tab.authMainFrame = false
 		p.tab.authPrepared = nil
 		p.busy = false
 		p.errorText = "无法重新加载页面，请重试。"
+		p.tab.syncBookmarkable()
 	}
 	a.invalidateAuth(p)
 }
 
 func (a *Browser) invalidateAuth(p *authPrompt) {
-	if a.validAuthPrompt(p) && a.tabs.active == p.tab && a.win != nil {
-		a.win.Invalidate()
+	if a.validAuthPrompt(p) {
+		p.syncSignals()
+		p.tab.syncAuthPrompt()
 	}
 }
 
@@ -359,6 +412,7 @@ func (a *Browser) finishAuthLoad(tab *browserTab, view *mygo.WebView, failed boo
 	}
 	tab.authLoading = false
 	tab.authMainFrame = false
+	tab.syncBookmarkable()
 	prepared := tab.authPrepared
 	p := tab.authPrompt
 	if p != nil && p.awaitingDenial {
@@ -416,18 +470,19 @@ func (a *Browser) saveVerifiedAuth(tab *browserTab, prepared *preparedAuth) {
 func (a *Browser) cancelTabAuth(tab *browserTab) {
 	tab.authLoading = false
 	tab.authMainFrame = false
+	tab.syncBookmarkable()
 	p := tab.authPrompt
 	tab.authPrompt = nil
 	tab.authPrepared = nil
 	if p == nil {
+		tab.syncAuthPrompt()
 		return
 	}
 	p.cancel()
 	p.username, p.password = "", ""
 	p.queuedCredential = nil
-	if a.tabs.active == tab && a.win != nil {
-		a.win.Invalidate()
-	}
+	p.syncSignals()
+	tab.syncAuthPrompt()
 }
 
 func authHostLabel(p *authPrompt) string {

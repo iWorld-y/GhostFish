@@ -6,236 +6,344 @@ import (
 
 	cfg "ghostfish/internal/config"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+type appLockFormMode int
+
+const (
+	appLockFormNone appLockFormMode = iota
+	appLockFormEnable
+	appLockFormChangeButton
+	appLockFormChangeInputs
+	appLockFormDisable
+)
+
 // View 显示设置草稿；关闭时释放录入状态并恢复原快捷键。
-func (a *Controller) View(c *ui.Context) {
-	if !a.open {
-		return
-	}
-	width, height := c.Size()
-	a.modalOpen = true
-	// 如果用户重新勾选了待关闭项，自动撤销清空确认态。
-	if a.confirmingClear && len(a.ClearTargets()) == 0 {
-		a.confirmingClear = false
-		a.clearConfirmed = false
-	}
-	ui.Modal(c, &a.modalOpen, func() {
-		ui.Column(c).Width(min(400, max(160, width-64))).MaxHeight(max(120, height-64)).Gap(12).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "设置").FontSize(18).Bold().Grow(1)
-				ui.Button(c, "×").Label("关闭设置").OnClick(a.Close)
+func (a *Controller) View() {
+	a.ensureSignals()
+	c := ui.Current()
+	size := c.Size()
+
+	// Dialog 因 Escape 或点击背板关闭时同步释放录入状态并恢复原快捷键与窗口状态。
+	ui.Watch(a.openSig.Get, func(open, prev bool) {
+		if !open && prev && a.open {
+			a.Close()
+		}
+	})
+
+	ui.Dialog(a.openSig, func(panel ui.Element) {
+		panel.Style(s.MinWidth(0))
+		ui.Column().Style(
+			s.Width(func() float32 { return min(400, max(160, size.Get().Width-64)) }),
+			s.MaxHeight(func() float32 { return max(120, size.Get().Height-64) }),
+			s.Gap(12),
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				ui.Text("设置").Style(s.FontSize(18), s.FontWeight(s.Bold), s.Grow(1))
+				ui.Button("×").Label("关闭设置").OnClick(a.Close)
 			})
-			a.tabBar(c)
-			ui.Divider(c)
-			ui.Scroll(c).Shrink(1).Children(func() {
-				ui.Column(c).FillWidth().Gap(12).Children(func() {
-					if a.activeTab == TabPrivacy {
-						a.privacySection(c)
-					} else {
-						a.generalSection(c)
-					}
-				})
-			})
-			if a.host.RestoreError() != "" {
-				ui.Text(c, a.host.RestoreError()).FontSize(12).Wrap().TextColor(c.Theme().Danger)
-			}
-			if a.saving {
-				ui.Text(c, "正在保存并核验密钥…").FontSize(12).TextColor(c.Theme().TextMuted)
-			} else if a.errorText != "" {
-				ui.Text(c, a.errorText).FontSize(12).Wrap().TextColor(c.Theme().Danger)
-			}
-			if a.confirmingClear {
-				targets := strings.Join(a.ClearTargets(), "和")
-				ui.Column(c).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, fmt.Sprintf("确认关闭%s并保存？将永久清空已保存的%s及临时文件，此操作无法恢复。", targets, targets)).
-						FontSize(12).Wrap().TextColor(c.Theme().Danger)
-					ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-						ui.Button(c, "返回修改").Disabled(a.saving).OnClick(a.CancelClearConfirmation)
-						ui.PrimaryButton(c, "确认清空并保存").Disabled(a.saving).OnClick(a.StartConfirmClearAndSave)
+			a.tabBar()
+			ui.Divider()
+			ui.ScrollView().Style(s.Shrink(1)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+					ui.DynamicOn(a.activeTabSig.Get, func(tab Tab) {
+						if tab == TabPrivacy {
+							a.privacySection()
+						} else {
+							a.generalSection()
+						}
 					})
 				})
-			} else {
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-					ui.Button(c, "取消").Disabled(a.saving).OnClick(a.Close)
-					ui.PrimaryButton(c, "保存").Disabled(a.saving).OnClick(a.StartSave)
+			})
+			ui.Show(func() bool { return a.restoreErrSig.Get() != "" }, func() {
+				ui.Text(a.restoreErrSig).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+			})
+			ui.Show(a.savingSig, func() {
+				ui.Text("正在保存并核验密钥…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			}, func() {
+				ui.Show(func() bool { return a.errorSig.Get() != "" }, func() {
+					ui.Text(a.errorSig).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 				})
-			}
+			})
+			ui.Show(a.confirmingClearSig, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					ui.Text(func() string {
+						targets := a.clearTargetsSig.Get()
+						return fmt.Sprintf("确认关闭%s并保存？将永久清空已保存的%s及临时文件，此操作无法恢复。", targets, targets)
+					}).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+						ui.Button("返回修改").Disabled(a.savingSig).OnClick(a.CancelClearConfirmation)
+						ui.PrimaryButton("确认清空并保存").Disabled(a.savingSig).OnClick(a.StartConfirmClearAndSave)
+					})
+				})
+			}, func() {
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+					ui.Button("取消").Disabled(a.savingSig).OnClick(a.Close)
+					ui.PrimaryButton("保存").Disabled(a.savingSig).OnClick(a.StartSave)
+				})
+			})
 		})
 	})
-	// Modal 自己会因 Escape 或点击背板关掉指针，界面之外的状态要在这里收尾。
-	if !a.modalOpen && a.open {
-		a.Close()
-	}
 }
 
-func (a *Controller) tabBar(c *ui.Context) {
-	theme := c.Theme()
-	ui.Row(c).FillWidth().Padding(3).Gap(4).Radius(8).Background(theme.Surface).Children(func() {
-		a.tabButton(c, TabGeneral, "常规", theme)
-		a.tabButton(c, TabPrivacy, "隐私与安全", theme)
+func (a *Controller) tabBar() {
+	ui.Row().Style(s.Width(s.Fill), s.Padding(3), s.Gap(4), s.Radius(8), s.Background(s.Palette.Surface)).Children(func() {
+		a.tabButton(TabGeneral, "常规")
+		a.tabButton(TabPrivacy, "隐私与安全")
 	})
 }
 
-func (a *Controller) tabButton(c *ui.Context, tab Tab, label string, theme *ui.Theme) {
-	active := a.activeTab == tab
-	btn := ui.ButtonBase(c.Key(tab)).Role(ui.RoleTab).Selected(active).
-		Grow(1).MinWidth(0).Height(28).Radius(6).
-		AlignItems(ui.Center).Justify(ui.Center).
-		Disabled(a.saving).
-		OnClick(func() { a.SelectTab(tab) })
-	if active {
-		btn.Background(theme.Background).BorderWidth(1).BorderColor(theme.Border)
-	}
-	btn.Children(func() {
-		txt := ui.Text(c, label).FontSize(13).SingleLine()
-		if active {
-			txt.Bold().TextColor(theme.Text)
-		} else {
-			txt.TextColor(theme.TextMuted)
-		}
-	})
+func (a *Controller) tabButton(tab Tab, label string) {
+	isActive := func() bool { return a.activeTabSig.Get() == tab }
+	ui.ButtonBase().Key(tab).Role(ui.RoleTab).Selected(isActive).
+		Disabled(a.savingSig).
+		OnClick(func() { a.SelectTab(tab) }).
+		Style(
+			s.Grow(1),
+			s.MinWidth(0),
+			s.Height(28),
+			s.Radius(6),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(s.Transparent),
+			s.Checked(
+				s.Background(s.Palette.Background),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+			),
+		).
+		Children(func() {
+			ui.Text(label).Style(
+				s.FontSize(13),
+				s.SingleLine(true),
+				s.Dynamic(func() s.Attr {
+					if isActive() {
+						return s.Of(s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+					}
+					return s.TextColor(s.Palette.TextMuted)
+				}),
+			)
+		})
 }
 
-func (a *Controller) generalSection(c *ui.Context) {
-	ui.Text(c, "不透明度范围").Bold()
-	ui.Row(c).FillWidth().Gap(16).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
-			ui.Text(c, "下限")
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				input := ui.TextInput(c.Key("min"), &a.Min).Label("不透明度下限").Grow(1).MinWidth(0)
+func (a *Controller) generalSection() {
+	ui.Text("不透明度范围").Style(s.FontWeight(s.Bold))
+	ui.Row().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
+			ui.Text("下限")
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				el := ui.TextInput(a.minSig).
+					OnChange(func() {
+						a.Min = a.minSig.Peek()
+					}).
+					Key("min").
+					Label("不透明度下限").
+					Style(s.Grow(1), s.MinWidth(0))
 				if a.focus {
-					input.Focus()
+					el.AutoFocus()
 					a.focus = false
 				}
-				ui.Text(c, "%")
+				ui.Text("%")
 			})
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
-			ui.Text(c, "上限")
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.TextInput(c.Key("max"), &a.Max).Label("不透明度上限").Grow(1).MinWidth(0)
-				ui.Text(c, "%")
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
+			ui.Text("上限")
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.TextInput(a.maxSig).
+					OnChange(func() {
+						a.Max = a.maxSig.Peek()
+					}).
+					Key("max").
+					Label("不透明度上限").
+					Style(s.Grow(1), s.MinWidth(0))
+				ui.Text("%")
 			})
 		})
 	})
-	ui.Text(c, "快捷键").Bold()
-	ui.Text(c, shortcutSharingHint).FontSize(12).Wrap().TextColor(c.Theme().TextMuted)
+	ui.Text("快捷键").Style(s.FontWeight(s.Bold))
+	ui.Text(shortcutSharingHint).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	for i, label := range cfg.ShortcutLabels {
-		i, label := i, label
-		a.shortcutRow(c, i, label, a.Draft.Shortcuts[i], !a.host.ShortcutAvailable(i), func(binding cfg.ShortcutBinding) {
-			a.Draft.Shortcuts[i] = binding
+		idx := i
+		a.shortcutRow(idx, label, a.shortcutsSig[idx], func() bool {
+			return !a.shortcutAvailSig[idx].Get()
+		}, func(binding cfg.ShortcutBinding) {
+			a.Draft.Shortcuts[idx] = binding
+			a.SyncUI()
 		})
-		ui.Divider(c)
+		ui.Divider()
 	}
-	ui.Text(c, "窗口拖动修饰键").Bold()
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		ui.Checkbox(c, &a.Draft.DragModifiers.Command, "Command").Label("拖动修饰键 Command")
-		ui.Checkbox(c, &a.Draft.DragModifiers.Control, "Control").Label("拖动修饰键 Control")
-		ui.Checkbox(c, &a.Draft.DragModifiers.Option, "Option").Label("拖动修饰键 Option")
-		ui.Checkbox(c, &a.Draft.DragModifiers.Shift, "Shift").Label("拖动修饰键 Shift")
+	ui.Text("窗口拖动修饰键").Style(s.FontWeight(s.Bold))
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Checkbox(a.dragCmdSig, "Command").Label("拖动修饰键 Command").OnChange(func() {
+			a.Draft.DragModifiers.Command = a.dragCmdSig.Peek()
+		})
+		ui.Checkbox(a.dragCtrlSig, "Control").Label("拖动修饰键 Control").OnChange(func() {
+			a.Draft.DragModifiers.Control = a.dragCtrlSig.Peek()
+		})
+		ui.Checkbox(a.dragOptSig, "Option").Label("拖动修饰键 Option").OnChange(func() {
+			a.Draft.DragModifiers.Option = a.dragOptSig.Peek()
+		})
+		ui.Checkbox(a.dragShiftSig, "Shift").Label("拖动修饰键 Shift").OnChange(func() {
+			a.Draft.DragModifiers.Shift = a.dragShiftSig.Peek()
+		})
 	})
 }
 
-func (a *Controller) shortcutRow(c *ui.Context, index int, label string, current cfg.ShortcutBinding, unavailable bool, onCaptured func(cfg.ShortcutBinding)) {
-	ui.Row(c.Key(index)).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Text(c, label).Grow(1)
-		if unavailable && a.recording < 0 {
-			ui.Text(c, "不可用").TextColor(c.Theme().Danger)
-		}
-		text := current.Display()
-		if a.recording == index {
-			text = "请按快捷键"
-		}
-		button := ui.Button(c, text).Label(label + "快捷键").MinWidth(110).
-			OnClick(func() { a.BeginRecording(index) }).HandleInput(func(event ui.InputEvent) bool {
-			if a.recording != index || event.Kind != ui.InputKeyDown {
-				return false
+func (a *Controller) shortcutRow(index int, label string, bindingSig *ui.Signal[cfg.ShortcutBinding], unavailable func() bool, onCaptured func(cfg.ShortcutBinding)) {
+	ui.Row().Key(index).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Text(label).Style(s.Grow(1))
+		ui.Show(func() bool {
+			return unavailable() && a.recordingSig.Get() < 0
+		}, func() {
+			ui.Text("不可用").Style(s.TextColor(s.Palette.Danger))
+		})
+		button := ui.Button(func() string {
+			if a.recordingSig.Get() == index {
+				return "请按快捷键"
 			}
-			if event.Key == ui.KeyEscape {
+			return bindingSig.Get().Display()
+		}).Label(label + "快捷键").
+			OnClick(func() { a.BeginRecording(index) }).
+			OnKey(func(event ui.KeyEvent) bool {
+				if a.recording != index {
+					return false
+				}
+				if event.Key == ui.KeyEscape {
+					a.EndRecording()
+					return true
+				}
+				binding, ok := shortcutFromInput(event)
+				if !ok {
+					a.errorText = "请选择受支持的主键和 ⌘、Control 或 Option 修饰键"
+					a.SyncUI()
+					return true
+				}
+				onCaptured(binding)
+				a.errorText = ""
 				a.EndRecording()
 				return true
+			}).
+			Style(s.MinWidth(110))
+		ui.Watch(func() uint64 {
+			seq := a.recordingFocusSeqSig.Get()
+			if a.recordingSig.Get() != index {
+				return 0
 			}
-			binding, ok := shortcutFromInput(event)
-			if !ok {
-				a.errorText = "请选择受支持的主键和 ⌘、Control 或 Option 修饰键"
-				return true
+			return seq
+		}, func(seq, prev uint64) {
+			if seq != 0 && seq != prev {
+				button.Focus()
 			}
-			onCaptured(binding)
-			a.errorText = ""
-			a.EndRecording()
-			return true
 		})
-		if a.recording == index && a.recordingFocus {
-			button.Focus()
-			a.recordingFocus = false
-		}
 	})
 }
 
-func (a *Controller) privacySection(c *ui.Context) {
-	ui.Checkbox(c, &a.Draft.AppLockEnabled, "启用应用锁").Label("启用应用锁")
-	switch {
-	case !a.originalAppLockEnabled && a.Draft.AppLockEnabled:
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.TextInput(c.Key("lock-new"), &a.AppLockNewPassword).Label("独立密码").Placeholder("输入独立密码").Password()
-			ui.TextInput(c.Key("lock-confirm"), &a.AppLockConfirmPassword).Label("确认密码").Placeholder("再次输入独立密码").Password()
-		})
-	case a.originalAppLockEnabled && a.Draft.AppLockEnabled:
-		if !a.changingPassword {
-			ui.Row(c).FillWidth().Children(func() {
-				ui.Button(c, "修改密码").Label("修改应用锁密码").OnClick(a.StartChangePassword)
+func (a *Controller) privacySection() {
+	ui.Checkbox(a.appLockEnabledSig, "启用应用锁").Label("启用应用锁").OnChange(func() {
+		a.Draft.AppLockEnabled = a.appLockEnabledSig.Peek()
+	})
+	ui.DynamicOn(func() appLockFormMode {
+		orig := a.origAppLockSig.Get()
+		enabled := a.appLockEnabledSig.Get()
+		changing := a.changingPasswordSig.Get()
+		switch {
+		case !orig && enabled:
+			return appLockFormEnable
+		case orig && enabled && !changing:
+			return appLockFormChangeButton
+		case orig && enabled && changing:
+			return appLockFormChangeInputs
+		case orig && !enabled:
+			return appLockFormDisable
+		default:
+			return appLockFormNone
+		}
+	}, func(mode appLockFormMode) {
+		switch mode {
+		case appLockFormEnable:
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.TextInput(a.newPwSig).Placeholder("输入独立密码").Password(true).OnChange(func() {
+					a.AppLockNewPassword = a.newPwSig.Peek()
+				}).Key("lock-new").Label("独立密码")
+				ui.TextInput(a.confirmPwSig).Placeholder("再次输入独立密码").Password(true).OnChange(func() {
+					a.AppLockConfirmPassword = a.confirmPwSig.Peek()
+				}).Key("lock-confirm").Label("确认密码")
 			})
-		} else {
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "修改独立密码").Grow(1)
-					ui.Button(c, "取消修改").OnClick(a.CancelChangePassword)
+		case appLockFormChangeButton:
+			ui.Row().Style(s.Width(s.Fill)).Children(func() {
+				ui.Button("修改密码").Label("修改应用锁密码").OnClick(a.StartChangePassword)
+			})
+		case appLockFormChangeInputs:
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Text("修改独立密码").Style(s.Grow(1))
+					ui.Button("取消修改").OnClick(a.CancelChangePassword)
 				})
-				ui.TextInput(c.Key("lock-old"), &a.AppLockOldPassword).Label("原密码").Placeholder("输入原密码").Password()
-				ui.TextInput(c.Key("lock-new"), &a.AppLockNewPassword).Label("新密码").Placeholder("输入新密码").Password()
-				ui.TextInput(c.Key("lock-confirm"), &a.AppLockConfirmPassword).Label("确认新密码").Placeholder("再次输入新密码").Password()
+				ui.TextInput(a.oldPwSig).Placeholder("输入原密码").Password(true).OnChange(func() {
+					a.AppLockOldPassword = a.oldPwSig.Peek()
+				}).Key("lock-old").Label("原密码")
+				ui.TextInput(a.newPwSig).Placeholder("输入新密码").Password(true).OnChange(func() {
+					a.AppLockNewPassword = a.newPwSig.Peek()
+				}).Key("lock-new").Label("新密码")
+				ui.TextInput(a.confirmPwSig).Placeholder("再次输入新密码").Password(true).OnChange(func() {
+					a.AppLockConfirmPassword = a.confirmPwSig.Peek()
+				}).Key("lock-confirm").Label("确认新密码")
+			})
+		case appLockFormDisable:
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.TextInput(a.oldPwSig).Placeholder("输入原密码以关闭应用锁").Password(true).OnChange(func() {
+					a.AppLockOldPassword = a.oldPwSig.Peek()
+				}).Key("lock-disable-old").Label("原密码")
 			})
 		}
-	case a.originalAppLockEnabled && !a.Draft.AppLockEnabled:
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.TextInput(c.Key("lock-disable-old"), &a.AppLockOldPassword).Label("原密码").Placeholder("输入原密码以关闭应用锁").Password()
-		})
-	}
-	quickLock := a.Draft.EffectiveQuickLockShortcut()
-	unavailable := a.originalAppLockEnabled && !a.host.ShortcutAvailable(cfg.ShortcutQuickLock)
-	a.shortcutRow(c, cfg.ShortcutQuickLock, cfg.QuickLockShortcutLabel, quickLock, unavailable, func(binding cfg.ShortcutBinding) {
-		a.Draft.QuickLockShortcut = binding
 	})
-	if quickLock.IsLogoutConflictShortcut() {
-		ui.Text(c, quickLockLogoutHint).FontSize(12).Wrap().TextColor(c.Theme().Danger)
-	}
-	ui.Text(c, appLockScopeHint).FontSize(12).Wrap().TextColor(c.Theme().TextMuted)
 
-	ui.Divider(c)
-	pendingHist, pendingBook := a.pendingCleanup()
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		ui.Checkbox(c, &a.Draft.HistoryEnabled, "历史记录").Label("历史记录").Disabled(pendingHist)
-		ui.Checkbox(c, &a.Draft.BookmarksEnabled, "收藏夹").Label("收藏夹").Disabled(pendingBook)
+	a.shortcutRow(cfg.ShortcutQuickLock, cfg.QuickLockShortcutLabel, a.quickLockSig, func() bool {
+		return a.origAppLockSig.Get() && !a.shortcutAvailSig[cfg.ShortcutQuickLock].Get()
+	}, func(binding cfg.ShortcutBinding) {
+		a.Draft.QuickLockShortcut = binding
+		a.SyncUI()
 	})
-	if pendingHist || pendingBook {
-		var names []string
-		if pendingHist {
-			names = append(names, "历史记录")
-		}
-		if pendingBook {
-			names = append(names, "收藏夹")
-		}
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, fmt.Sprintf("%s上次清空尚未完成，旧数据已隔离。完成重试清理前无法重新开启该功能。", strings.Join(names, "和"))).
-				FontSize(12).Wrap().TextColor(c.Theme().Danger)
-			ui.Row(c).FillWidth().Children(func() {
-				ui.Button(c, "重试清理").OnClick(func() { _ = a.RetryPendingCleanup() })
+	ui.Show(func() bool {
+		return a.quickLockSig.Get().IsLogoutConflictShortcut()
+	}, func() {
+		ui.Text(quickLockLogoutHint).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+	})
+	ui.Text(appLockScopeHint).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+
+	ui.Divider()
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Checkbox(a.historyEnabledSig, "历史记录").Label("历史记录").Disabled(a.pendingHistSig).OnChange(func() {
+			a.Draft.HistoryEnabled = a.historyEnabledSig.Peek()
+			a.SyncUI()
+		})
+		ui.Checkbox(a.bookmarksEnabledSig, "收藏夹").Label("收藏夹").Disabled(a.pendingBookSig).OnChange(func() {
+			a.Draft.BookmarksEnabled = a.bookmarksEnabledSig.Peek()
+			a.SyncUI()
+		})
+	})
+	ui.Show(func() bool {
+		return a.pendingHistSig.Get() || a.pendingBookSig.Get()
+	}, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			ui.Text(func() string {
+				var names []string
+				if a.pendingHistSig.Get() {
+					names = append(names, "历史记录")
+				}
+				if a.pendingBookSig.Get() {
+					names = append(names, "收藏夹")
+				}
+				return fmt.Sprintf("%s上次清空尚未完成，旧数据已隔离。完成重试清理前无法重新开启该功能。", strings.Join(names, "和"))
+			}).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+			ui.Row().Style(s.Width(s.Fill)).Children(func() {
+				ui.Button("重试清理").OnClick(func() { _ = a.RetryPendingCleanup() })
 			})
 		})
-	}
-	ui.Text(c, libraryPrivacyHint).FontSize(12).Wrap().TextColor(c.Theme().TextMuted)
+	})
+	ui.Text(libraryPrivacyHint).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 }
 
 // shortcutSharingHint 说明 macOS 的快捷键是跨应用共享的，注册成功不代表一定收到按键。
@@ -250,8 +358,8 @@ const appLockScopeHint = "快速锁定默认使用 ⌘ ⇧ 1，仅在启用应�
 // libraryPrivacyHint 说明历史记录与收藏夹的删除范围、不可恢复提示与清理重试规则。
 const libraryPrivacyHint = "历史记录（最多保留 500 条）与收藏夹默认关闭，独立启停且始终加密保存，不开启应用锁也可使用。关闭任一项并确认保存后，将永久清空对应类别的全部本地记录与临时文件且无法恢复；仅关闭一项不会影响另一项。若清理失败，应用会隔离旧数据并在重试清理完成前禁止重新开启。"
 
-func shortcutFromInput(event ui.InputEvent) (cfg.ShortcutBinding, bool) {
-	key := event.PhysicalKey
+func shortcutFromInput(event ui.KeyEvent) (cfg.ShortcutBinding, bool) {
+	key := event.Physical
 	if key == ui.KeyUnknown {
 		key = event.Key
 	}

@@ -10,17 +10,24 @@ case "$arch" in
 esac
 app="dist/darwin-${arch}/GhostFish.app"
 dmg="dist/darwin-${arch}/ghostfish-${version}-${arch}.dmg"
-executable="$app/Contents/MacOS/GhostFish"
 
-test -x "$executable"
-test -s "$app/Contents/Resources/AppIcon.icns"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = "io.github.iworld-y.ghostfish"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
-test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = "12.0"
-test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$app/Contents/Info.plist")" = "true"
-test "$("$executable" -version)" = "ghostfish v${version}"
-test "$(lipo -archs "$executable")" = "$macho_arch"
-codesign --verify --deep --strict --verbose=2 "$app"
+verify_app_bundle() {
+  local bundle="$1"
+  local plist="$bundle/Contents/Info.plist"
+  local executable="$bundle/Contents/MacOS/GhostFish"
+
+  test -x "$executable"
+  test -s "$bundle/Contents/Resources/AppIcon.icns"
+  test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = "io.github.iworld-y.ghostfish"
+  test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$version"
+  test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")" = "13.0"
+  test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$plist")" = "true"
+  test "$("$executable" -version)" = "ghostfish v${version}"
+  test "$(lipo -archs "$executable")" = "$macho_arch"
+  codesign --verify --deep --strict --verbose=2 "$bundle"
+}
+
+verify_app_bundle "$app"
 hdiutil verify "$dmg"
 
 mount_point="$(mktemp -d)"
@@ -30,10 +37,6 @@ cleanup() {
 }
 trap cleanup EXIT
 hdiutil attach -nobrowse -readonly -mountpoint "$mount_point" "$dmg"
-test -x "$mount_point/GhostFish.app/Contents/MacOS/GhostFish"
+verify_app_bundle "$mount_point/GhostFish.app"
 test -L "$mount_point/Applications"
 test "$(readlink "$mount_point/Applications")" = "/Applications"
-test -s "$mount_point/GhostFish.app/Contents/Resources/AppIcon.icns"
-test "$("$mount_point/GhostFish.app/Contents/MacOS/GhostFish" -version)" = "ghostfish v${version}"
-test "$(lipo -archs "$mount_point/GhostFish.app/Contents/MacOS/GhostFish")" = "$macho_arch"
-codesign --verify --deep --strict --verbose=2 "$mount_point/GhostFish.app"

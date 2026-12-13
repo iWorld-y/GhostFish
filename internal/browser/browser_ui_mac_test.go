@@ -5,19 +5,20 @@ import (
 	"image/color"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // rgba 把主题颜色转成测试比对的像素值。
-func rgba(c ui.Color) color.RGBA { return color.RGBA{c.R, c.G, c.B, c.A} }
+func rgba(c s.Color) color.RGBA { return color.RGBA{c.R, c.G, c.B, c.A} }
 
 // tabStart 是标签栏内容的左边界：标题栏左侧留 78 给窗口按钮，再加 8 的内边距。
 const tabStart = 78 + 8
 
 func macBarTester(a *Browser, width int) *ui.Tester {
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(c.Theme().Background).Children(func() { a.macTabBar(c) })
-	}, width, 60)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() { a.macTabBar() })
+	}, float32(width), 60)
 	tester.SetTitleBar(ui.TitleBar{Height: 36, Left: 78})
 	return tester
 }
@@ -103,7 +104,7 @@ func TestMacTabHoverCoversWholeTab(t *testing.T) {
 	if got := before.RGBAAt(tabStart+2, 1); got != rgba(theme.Background) {
 		t.Fatalf("bar background changed before hovering: %v", got)
 	}
-	tester.Move(first.X+first.W/2, first.Y+first.H/2)
+	tester.MoveTo(ui.Point{X: first.X + first.W/2, Y: first.Y + first.H/2})
 	img := tester.Image()
 	for _, point := range [][2]int{{tabStart, 0}, {tabStart, 34}, {int(first.X + first.W - 1), 0}, {int(first.X + first.W - 1), 34}} {
 		if got := img.RGBAAt(point[0], point[1]); got != rgba(theme.SurfaceHover) {

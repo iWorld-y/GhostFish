@@ -152,3 +152,183 @@ exit 1
 		})
 	}
 }
+
+func TestVerifyMacOSDMGMinimumSystemVersion(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("verify_macos_dmg.sh 依赖 macOS PlistBuddy")
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeBundle := func(t *testing.T, bundleDir, minSystemVersion string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(bundleDir, "Contents", "MacOS"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(bundleDir, "Contents", "Resources"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		exe := "#!/usr/bin/env bash\nif [[ \"${1:-}\" == \"-version\" ]]; then echo 'ghostfish v7'; exit 0; fi\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(bundleDir, "Contents", "MacOS", "GhostFish"), []byte(exe), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bundleDir, "Contents", "Resources", "AppIcon.icns"), []byte("icns"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		minEntry := ""
+		if minSystemVersion != "" {
+			minEntry = "\n\t<key>LSMinimumSystemVersion</key>\n\t<string>" + minSystemVersion + "</string>"
+		}
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.iworld-y.ghostfish</string>
+	<key>CFBundleShortVersionString</key>
+	<string>7</string>` + minEntry + `
+	<key>LSUIElement</key>
+	<true/>
+</dict>
+</plist>
+`
+		if err := os.WriteFile(filepath.Join(bundleDir, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cases := []struct {
+		name      string
+		distMin   string
+		dmgAppMin string
+		wantOK    bool
+	}{
+		{name: "dist和dmg均为13.0", distMin: "13.0", dmgAppMin: "13.0", wantOK: true},
+		{name: "dist仍为12.0", distMin: "12.0", dmgAppMin: "13.0", wantOK: false},
+		{name: "dist缺失最低版本", distMin: "", dmgAppMin: "13.0", wantOK: false},
+		{name: "dmg内应用仍为12.0", distMin: "13.0", dmgAppMin: "12.0", wantOK: false},
+		{name: "dmg内应用缺失最低版本", distMin: "13.0", dmgAppMin: "", wantOK: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			binDir := filepath.Join(workDir, "bin")
+			if err := os.MkdirAll(binDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			distDir := filepath.Join(workDir, "dist", "darwin-arm64")
+			writeBundle(t, filepath.Join(distDir, "GhostFish.app"), tc.distMin)
+			dmgPayload := filepath.Join(workDir, "dmg-payload")
+			writeBundle(t, filepath.Join(dmgPayload, "GhostFish.app"), tc.dmgAppMin)
+			if err := os.Symlink("/Applications", filepath.Join(dmgPayload, "Applications")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(distDir, "ghostfish-7-arm64.dmg"), []byte("dmg"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			fakeLipo := "#!/usr/bin/env bash\necho arm64\n"
+			fakeCodesign := "#!/usr/bin/env bash\nexit 0\n"
+			fakeHdiutil := `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  verify|detach) exit 0 ;;
+  attach)
+    mount=""
+    while [[ $# -gt 0 ]]; do
+      if [[ "$1" == "-mountpoint" ]]; then mount="$2"; shift 2; continue; fi
+      shift
+    done
+    cp -R "$FAKE_DMG_PAYLOAD/." "$mount/"
+    exit 0
+    ;;
+esac
+exit 1
+`
+			if err := os.WriteFile(filepath.Join(binDir, "lipo"), []byte(fakeLipo), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(binDir, "codesign"), []byte(fakeCodesign), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(binDir, "hdiutil"), []byte(fakeHdiutil), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			tmpDir := filepath.Join(workDir, "tmp")
+			if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", filepath.Join(root, "verify_macos_dmg.sh"), "7", "arm64")
+			cmd.Dir = workDir
+			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"TMPDIR="+tmpDir,
+				"FAKE_DMG_PAYLOAD="+dmgPayload,
+			)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("verify_macos_dmg.sh 结果与预期不符 (wantOK=%v): err=%v output=%s", tc.wantOK, err, out)
+			}
+		})
+	}
+}
+
+func TestMyGoVersionAndMinSystemConsistency(t *testing.T) {
+	repoRoot := filepath.Dir(mustGetwd(t))
+	goMod, err := os.ReadFile(filepath.Join(repoRoot, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mygoVersion string
+	for _, line := range strings.Split(string(goMod), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "github.com/egoist/mygo" {
+			mygoVersion = fields[1]
+			break
+		}
+	}
+	if mygoVersion == "" {
+		t.Fatal("go.mod 中未找到 github.com/egoist/mygo 版本")
+	}
+	expectedTool := "github.com/egoist/mygo/cmd/mygo@" + mygoVersion
+	for _, rel := range []string{".github/workflows/release.yml", "README.md"} {
+		data, err := os.ReadFile(filepath.Join(repoRoot, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if !strings.Contains(text, expectedTool) {
+			t.Fatalf("%s 未固定打包工具版本 %s", rel, expectedTool)
+		}
+		if strings.Contains(text, "github.com/egoist/mygo/cmd/mygo@latest") {
+			t.Fatalf("%s 不得使用 @latest", rel)
+		}
+	}
+	mygoJSON, err := os.ReadFile(filepath.Join(repoRoot, "mygo.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		MacOS struct {
+			MinimumSystemVersion string `json:"minimumSystemVersion"`
+		} `json:"macos"`
+	}
+	if err := json.Unmarshal(mygoJSON, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MacOS.MinimumSystemVersion != "13.0" {
+		t.Fatalf("mygo.json minimumSystemVersion = %q, want 13.0", cfg.MacOS.MinimumSystemVersion)
+	}
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
+}

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	cfg "ghostfish/internal/config"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // ErrClearConfirmationRequired 表示关闭历史或收藏前需要用户明确确认清空。
@@ -82,16 +84,148 @@ type Controller struct {
 	clearConfirmed           bool
 	saving                   bool
 	saveSeq                  uint64
-	open, modalOpen, focus   bool
+	open, focus              bool
 	activeTab                Tab
 	errorText                string
 	recording                int
 	recordingFocus           bool
 	suspendedKeys            [4]bool
+
+	signalsInit          bool
+	openSig              *ui.Signal[bool]
+	activeTabSig         *ui.Signal[Tab]
+	minSig               *ui.Signal[string]
+	maxSig               *ui.Signal[string]
+	oldPwSig             *ui.Signal[string]
+	newPwSig             *ui.Signal[string]
+	confirmPwSig         *ui.Signal[string]
+	dragCmdSig           *ui.Signal[bool]
+	dragCtrlSig          *ui.Signal[bool]
+	dragOptSig           *ui.Signal[bool]
+	dragShiftSig         *ui.Signal[bool]
+	appLockEnabledSig    *ui.Signal[bool]
+	historyEnabledSig    *ui.Signal[bool]
+	bookmarksEnabledSig  *ui.Signal[bool]
+	origAppLockSig       *ui.Signal[bool]
+	changingPasswordSig  *ui.Signal[bool]
+	shortcutsSig         [4]*ui.Signal[cfg.ShortcutBinding]
+	quickLockSig         *ui.Signal[cfg.ShortcutBinding]
+	shortcutAvailSig     [5]*ui.Signal[bool]
+	recordingSig         *ui.Signal[int]
+	recordingFocusSeqSig *ui.Signal[uint64]
+	savingSig            *ui.Signal[bool]
+	confirmingClearSig   *ui.Signal[bool]
+	clearTargetsSig      *ui.Signal[string]
+	errorSig             *ui.Signal[string]
+	restoreErrSig        *ui.Signal[string]
+	pendingHistSig       *ui.Signal[bool]
+	pendingBookSig       *ui.Signal[bool]
 }
 
 // New 连接桌面操作，不打开设置界面。
 func New(host Host) *Controller { return &Controller{host: host, recording: -1} }
+
+func (a *Controller) ensureSignals() {
+	if a.signalsInit {
+		return
+	}
+	a.signalsInit = true
+	a.openSig = ui.NewSignal(a.open)
+	a.activeTabSig = ui.NewSignal(a.activeTab)
+	a.minSig = ui.NewSignal(a.Min)
+	a.maxSig = ui.NewSignal(a.Max)
+	a.oldPwSig = ui.NewSignal(a.AppLockOldPassword)
+	a.newPwSig = ui.NewSignal(a.AppLockNewPassword)
+	a.confirmPwSig = ui.NewSignal(a.AppLockConfirmPassword)
+	a.dragCmdSig = ui.NewSignal(a.Draft.DragModifiers.Command)
+	a.dragCtrlSig = ui.NewSignal(a.Draft.DragModifiers.Control)
+	a.dragOptSig = ui.NewSignal(a.Draft.DragModifiers.Option)
+	a.dragShiftSig = ui.NewSignal(a.Draft.DragModifiers.Shift)
+	a.appLockEnabledSig = ui.NewSignal(a.Draft.AppLockEnabled)
+	a.historyEnabledSig = ui.NewSignal(a.Draft.HistoryEnabled)
+	a.bookmarksEnabledSig = ui.NewSignal(a.Draft.BookmarksEnabled)
+	a.origAppLockSig = ui.NewSignal(a.originalAppLockEnabled)
+	a.changingPasswordSig = ui.NewSignal(a.changingPassword)
+	for i := range a.shortcutsSig {
+		a.shortcutsSig[i] = ui.NewSignal(a.Draft.Shortcuts[i])
+	}
+	a.quickLockSig = ui.NewSignal(a.Draft.EffectiveQuickLockShortcut())
+	for i := range a.shortcutAvailSig {
+		avail := true
+		if a.host != nil {
+			avail = a.host.ShortcutAvailable(i)
+		}
+		a.shortcutAvailSig[i] = ui.NewSignal(avail)
+	}
+	a.recordingSig = ui.NewSignal(a.recording)
+	var recFocus uint64
+	if a.recordingFocus {
+		recFocus = 1
+	}
+	a.recordingFocusSeqSig = ui.NewSignal(recFocus)
+	a.savingSig = ui.NewSignal(a.saving)
+	a.confirmingClearSig = ui.NewSignal(a.confirmingClear)
+	a.clearTargetsSig = ui.NewSignal(strings.Join(a.ClearTargets(), "和"))
+	a.errorSig = ui.NewSignal(a.errorText)
+	restoreErr := ""
+	if a.host != nil {
+		restoreErr = a.host.RestoreError()
+	}
+	a.restoreErrSig = ui.NewSignal(restoreErr)
+	ph, pb := a.pendingCleanup()
+	a.pendingHistSig = ui.NewSignal(ph)
+	a.pendingBookSig = ui.NewSignal(pb)
+}
+
+// SyncUI 将控制器字段与宿主状态同步到界面信号。
+func (a *Controller) SyncUI() {
+	if !a.signalsInit {
+		return
+	}
+	// 如果用户重新勾选了待关闭项，自动撤销清空确认态。
+	if a.confirmingClear && len(a.ClearTargets()) == 0 {
+		a.confirmingClear = false
+		a.clearConfirmed = false
+	}
+	a.openSig.Set(a.open)
+	a.activeTabSig.Set(a.activeTab)
+	a.minSig.Set(a.Min)
+	a.maxSig.Set(a.Max)
+	a.oldPwSig.Set(a.AppLockOldPassword)
+	a.newPwSig.Set(a.AppLockNewPassword)
+	a.confirmPwSig.Set(a.AppLockConfirmPassword)
+	a.dragCmdSig.Set(a.Draft.DragModifiers.Command)
+	a.dragCtrlSig.Set(a.Draft.DragModifiers.Control)
+	a.dragOptSig.Set(a.Draft.DragModifiers.Option)
+	a.dragShiftSig.Set(a.Draft.DragModifiers.Shift)
+	a.appLockEnabledSig.Set(a.Draft.AppLockEnabled)
+	a.historyEnabledSig.Set(a.Draft.HistoryEnabled)
+	a.bookmarksEnabledSig.Set(a.Draft.BookmarksEnabled)
+	a.origAppLockSig.Set(a.originalAppLockEnabled)
+	a.changingPasswordSig.Set(a.changingPassword)
+	for i := range a.shortcutsSig {
+		a.shortcutsSig[i].Set(a.Draft.Shortcuts[i])
+	}
+	a.quickLockSig.Set(a.Draft.EffectiveQuickLockShortcut())
+	if a.host != nil {
+		for i := range a.shortcutAvailSig {
+			a.shortcutAvailSig[i].Set(a.host.ShortcutAvailable(i))
+		}
+		a.restoreErrSig.Set(a.host.RestoreError())
+	}
+	a.recordingSig.Set(a.recording)
+	if a.recordingFocus {
+		a.recordingFocus = false
+		a.recordingFocusSeqSig.Set(a.recordingFocusSeqSig.Peek() + 1)
+	}
+	a.savingSig.Set(a.saving)
+	a.confirmingClearSig.Set(a.confirmingClear)
+	a.clearTargetsSig.Set(strings.Join(a.ClearTargets(), "和"))
+	a.errorSig.Set(a.errorText)
+	ph, pb := a.pendingCleanup()
+	a.pendingHistSig.Set(ph)
+	a.pendingBookSig.Set(pb)
+}
 
 // Open 从生效配置重新建立草稿。
 func (a *Controller) Open() {
@@ -110,8 +244,9 @@ func (a *Controller) Open() {
 	a.errorText = ""
 	a.focus = true
 	a.recording = -1
-	a.open, a.modalOpen = true, true
+	a.open = true
 	a.host.SetSettingsOpen(true)
+	a.SyncUI()
 }
 
 // ActiveTab 返回当前选中的设置标签页。
@@ -126,6 +261,7 @@ func (a *Controller) SelectTab(tab Tab) {
 		a.EndRecording()
 	}
 	a.activeTab = tab
+	a.SyncUI()
 }
 
 // IsOpen 返回设置界面当前是否处于打开状态。
@@ -157,6 +293,7 @@ func (a *Controller) CancelClearConfirmation() {
 	a.confirmingClear = false
 	a.clearConfirmed = false
 	a.errorText = ""
+	a.SyncUI()
 }
 
 // ConfirmClearAndSave 在用户明确确认清空所列类别后同步完成保存（主要供测试使用）。
@@ -168,6 +305,7 @@ func (a *Controller) ConfirmClearAndSave() error {
 		if !errors.Is(err, ErrClearConfirmationRequired) {
 			a.confirmingClear = false
 		}
+		a.SyncUI()
 	}
 	return err
 }
@@ -192,12 +330,14 @@ func (a *Controller) RetryPendingCleanup() error {
 	}
 	if err := lh.RetryLibraryCleanup(); err != nil {
 		a.errorText = err.Error()
+		a.SyncUI()
 		return err
 	}
 	cur := a.host.CurrentSettings()
 	a.originalHistoryEnabled = cur.HistoryEnabled
 	a.originalBookmarksEnabled = cur.BookmarksEnabled
 	a.errorText = ""
+	a.SyncUI()
 	return nil
 }
 
@@ -214,6 +354,7 @@ func (a *Controller) ClearSensitive() {
 	a.AppLockNewPassword = ""
 	a.AppLockConfirmPassword = ""
 	a.changingPassword = false
+	a.SyncUI()
 }
 
 // StartChangePassword 展开修改独立密码输入区域。
@@ -224,6 +365,7 @@ func (a *Controller) StartChangePassword() {
 	a.ClearSensitive()
 	a.changingPassword = true
 	a.errorText = ""
+	a.SyncUI()
 }
 
 // CancelChangePassword 收起修改密码区域并清空已输入密码。
@@ -233,6 +375,7 @@ func (a *Controller) CancelChangePassword() {
 	}
 	a.ClearSensitive()
 	a.errorText = ""
+	a.SyncUI()
 }
 
 // ChangingPassword 返回当前是否处于修改应用锁密码子表单。
@@ -249,6 +392,7 @@ func (a *Controller) BeginRecording(index int) {
 	a.errorText = ""
 	a.recording, a.recordingFocus = index, true
 	a.suspendedKeys = a.host.SuspendShortcuts()
+	a.SyncUI()
 }
 
 // EndRecording 结束录入并恢复原快捷键。
@@ -257,7 +401,9 @@ func (a *Controller) EndRecording() {
 		return
 	}
 	a.recording = -1
+	a.recordingFocus = false
 	a.host.ResumeShortcuts(a.suspendedKeys)
+	a.SyncUI()
 }
 
 // Close 丢弃草稿、清空敏感输入，并恢复窗口操作状态。
@@ -270,8 +416,9 @@ func (a *Controller) Close() {
 	a.clearConfirmed = false
 	a.saving = false
 	a.saveSeq++
-	a.open, a.modalOpen = false, false
+	a.open = false
 	a.host.SetSettingsOpen(false)
+	a.SyncUI()
 }
 
 func (a *Controller) prepareSave() (cfg.Settings, AppLockChange, error) {
@@ -337,6 +484,7 @@ func (a *Controller) StartSave() {
 			a.confirmingClear = false
 			a.errorText = err.Error()
 		}
+		a.SyncUI()
 		return
 	}
 	if asyncHost, ok := a.host.(AsyncAppLockHost); ok {
@@ -344,6 +492,7 @@ func (a *Controller) StartSave() {
 		a.errorText = ""
 		a.saveSeq++
 		seq := a.saveSeq
+		a.SyncUI()
 		asyncHost.InvalidateWindow()
 		asyncHost.ApplySettingsAsync(draft, lockChange, func(applyErr error) {
 			// 如果保存途中窗口被关闭或应用锁已触发锁定，丢弃过期的界面回调。
@@ -366,6 +515,7 @@ func (a *Controller) Save() error {
 	}
 	draft, lockChange, err := a.prepareSave()
 	if err != nil {
+		a.SyncUI()
 		return err
 	}
 	applyErr := a.applySync(draft, lockChange)
@@ -405,6 +555,7 @@ func (a *Controller) finishSaveResult(err error) {
 		} else if tab, ok := tabForError(err); ok {
 			a.activeTab = tab
 		}
+		a.SyncUI()
 		return
 	}
 	a.Close()

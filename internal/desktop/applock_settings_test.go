@@ -207,13 +207,17 @@ func TestQuickLockRecordingSuspendsAndHintsVisible(t *testing.T) {
 	}
 
 	// 选用 ⌘⇧Q 时应明确提示 macOS 注销冲突；改回其他键后提示消失。
-	a.dialog.Draft.QuickLockShortcut = cfg.ShortcutBinding{Key: "Q", Command: true, Shift: true}
-	tester.Frame()
+	if err := tester.Click("快速锁定快捷键"); err != nil {
+		t.Fatalf("点击快速锁定快捷键按钮失败：%v", err)
+	}
+	tester.Key(ui.Super|ui.Shift, ui.KeyQ)
 	if !tester.HasText("注销") {
 		t.Fatalf("选用 ⌘⇧Q 时应提示 macOS 注销冲突：%v", tester.Texts())
 	}
-	a.dialog.Draft.QuickLockShortcut = cfg.DefaultQuickLockShortcut()
-	tester.Frame()
+	if err := tester.Click("快速锁定快捷键"); err != nil {
+		t.Fatalf("再次点击快速锁定快捷键按钮失败：%v", err)
+	}
+	tester.Key(ui.Super|ui.Shift, ui.Key1)
 	if tester.HasText("注销") {
 		t.Fatalf("改离 ⌘⇧Q 后不应继续显示注销冲突提示：%v", tester.Texts())
 	}

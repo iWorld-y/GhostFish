@@ -29,7 +29,10 @@ func TestTrayHideKeepsWebViewState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.Destroy()
-	tab := a.tabs.add(view)
+	var tab *browserTab
+	mygo.RunOnMain(func() {
+		tab = a.tabs.add(view)
+	})
 	ready := make(chan struct{}, 1)
 	view.Page().OnDidFinishLoad(func() { ready <- struct{}{} })
 	view.Page().LoadHTML("<html><body><p>GhostFish test</p></body></html>", "")
@@ -42,13 +45,17 @@ func TestTrayHideKeepsWebViewState(t *testing.T) {
 	if _, err := view.Page().Eval("window.ghostfishTest = 42"); err != nil {
 		t.Fatal(err)
 	}
-	controls.ToggleHidden()
-	controls.ToggleHidden()
+	var tabOK bool
+	mygo.RunOnMain(func() {
+		controls.ToggleHidden()
+		controls.ToggleHidden()
+		tabOK = a.tabs.active == tab && tab.view == view
+	})
 	got, err := view.Page().Eval("window.ghostfishTest")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.tabs.active != tab || tab.view != view || view.IsDestroyed() || fmt.Sprint(got) != "42" {
+	if !tabOK || view.IsDestroyed() || fmt.Sprint(got) != "42" {
 		t.Fatalf("隐藏后页面状态改变：value=%v, destroyed=%v", got, view.IsDestroyed())
 	}
 }

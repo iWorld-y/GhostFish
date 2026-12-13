@@ -14,6 +14,7 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -76,12 +77,11 @@ func TestAuthFormNativeMouse(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	var presses atomic.Int32
-	under := mygo.NewWindow(mygo.WindowOptions{Title: "Auth underlay", Hidden: true, Width: 560, Height: 460, TitleBarStyle: mygo.TitleBarHidden, Content: ui.View(func(c *ui.Context) {
-		ui.Box(c).Fill().HandleInput(func(event ui.InputEvent) bool {
-			if event.Kind == ui.InputPointerDown {
+	under := mygo.NewWindow(mygo.WindowOptions{Title: "Auth underlay", Hidden: true, Width: 560, Height: 460, TitleBarStyle: mygo.TitleBarHidden, Content: ui.View(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).OnPointer(func(event ui.PointerEvent) {
+			if event.Kind == ui.PointerPress {
 				presses.Add(1)
 			}
-			return true
 		})
 	})})
 	defer under.Destroy()
@@ -100,13 +100,19 @@ func TestAuthFormNativeMouse(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("网页加载超时")
 	}
-	tab := a.tabs.add(view)
-	tab.openedPage = true
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	p := &authPrompt{tab: tab, view: view, generation: tab.generation, ctx: ctx, cancel: cancel, url: "https://example.test/", need: auth.Need{Host: "example.test"}}
-	tab.authPrompt = p
+	var tab *browserTab
+	var p *authPrompt
+	var input ui.Rect
+	var ok bool
 	mygo.RunOnMain(func() {
+		tab = a.tabs.add(view)
+		tab.openedPage = true
+		tab.syncShowsAddress()
+		p = &authPrompt{tab: tab, view: view, generation: tab.generation, ctx: ctx, cancel: cancel, url: "https://example.test/", need: auth.Need{Host: "example.test"}}
+		tab.authPrompt = p
+		tab.syncBookmarkable()
 		under.SetPosition(170, 120)
 		a.win.SetPosition(200, 150)
 		under.Show()
@@ -114,9 +120,14 @@ func TestAuthFormNativeMouse(t *testing.T) {
 		mygo.App.Focus()
 		a.win.Focus()
 		a.showAuth(p)
+		// 使用独立的离屏 Browser 在主线程计算表单输入框位置，避免跨线程访问信号图或共享正在显示的主窗口信号。
+		probe := &Browser{}
+		probeTab := probe.tabs.add(nil)
+		probeTab.openedPage = true
+		probeTab.authPrompt = &authPrompt{tab: probeTab, ctx: ctx, cancel: cancel, ready: true, url: "https://example.test/", need: auth.Need{Host: "example.test"}}
+		tester := ui.NewTester(probe.View, 500, 400)
+		input, ok = tester.Find("用户名")
 	})
-	tester := ui.NewTester(a.View, 500, 400)
-	input, ok := tester.Find("用户名")
 	if !ok {
 		t.Fatal("未找到用户名输入框")
 	}

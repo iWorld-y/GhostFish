@@ -15,6 +15,7 @@ import (
 	"ghostfish/internal/library"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -793,4 +794,329 @@ func TestQueuedLibraryActionsRejectStaleEpochsAndCrossLock(t *testing.T) {
 			t.Fatalf("收藏启停不应干扰已排队的历史删除：hist=%+v err=%v", hist, err)
 		}
 	})
+}
+
+// TestLibraryContinuousUIAsyncReloadRenameTogglesAndLockClear 在同一个已挂载视图上验证：
+// 1. 隔离目录中已有密文旧记录在后台加载完成后更新界面；
+// 2. 收藏改名原地更新列表标题；
+// 3. 历史与收藏开关独立控制星标与列表入口；
+// 4. 锁定后明文立即从界面和信号消失，迟到回调无法恢复列表。
+func TestLibraryContinuousUIAsyncReloadRenameTogglesAndLockClear(t *testing.T) {
+	dir := t.TempDir()
+	secrets := &libMemSecrets{items: map[string][]byte{}}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	nextTime := func() time.Time { now = now.Add(time.Second); return now }
+
+	// 预先写入加密历史和收藏旧记录。
+	seedLock := applock.New(applock.Options{
+		DataDir:   dir,
+		Secrets:   secrets,
+		KDFParams: applock.KDFParams{Time: 1, Memory: 4 * 1024, Threads: 1},
+		Now:       nextTime,
+	})
+	seedLock.CheckStartup()
+	seedLib := library.New(library.Options{
+		DataDir:          dir,
+		Crypto:           seedLock,
+		HistoryEnabled:   true,
+		BookmarksEnabled: true,
+		Now:              nextTime,
+	})
+	seedLock.AddObserver(seedLib.Observer())
+	if _, _, _, err := seedLib.RecordVisit("https://old-history.example.com/a", "Old Secret History"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seedLib.AddBookmark("https://old-bookmark.example.com/b", "Old Secret Bookmark"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 启动新实例，尚未后台 Reload。
+	lockMgr := applock.New(applock.Options{
+		DataDir:   dir,
+		Secrets:   secrets,
+		KDFParams: applock.KDFParams{Time: 1, Memory: 4 * 1024, Threads: 1},
+		Now:       nextTime,
+	})
+	lockMgr.CheckStartup()
+	lib := library.New(library.Options{
+		DataDir:          dir,
+		Crypto:           lockMgr,
+		HistoryEnabled:   true,
+		BookmarksEnabled: true,
+		Now:              nextTime,
+	})
+	lockMgr.AddObserver(lib.Observer())
+
+	var bgQueue, mainQueue []func()
+	b := &Browser{media: &fakeMediaController{}}
+	b.SetLibraryRunner(
+		func(fn func()) { bgQueue = append(bgQueue, fn) },
+		func(fn func()) { mainQueue = append(mainQueue, fn) },
+	)
+	b.SetLibrary(lib)
+	tab := b.tabs.add(nil)
+	tab.openedPage = true
+	tab.url = "https://old-bookmark.example.com/b"
+	tab.setTitle("Bookmark Page")
+
+	drain := func() {
+		for len(bgQueue) > 0 || len(mainQueue) > 0 {
+			for len(bgQueue) > 0 {
+				fn := bgQueue[0]
+				bgQueue = bgQueue[1:]
+				fn()
+			}
+			for len(mainQueue) > 0 {
+				fn := mainQueue[0]
+				mainQueue = mainQueue[1:]
+				fn()
+			}
+		}
+	}
+
+	// 使用跨平台无头测试视图显式挂载 Mac 标签栏、提示条与列表面板，确保 Linux/Windows 也能完整执行。
+	tester := ui.NewTester(func() {
+		b.ensureSignals()
+		ui.Show(b.lockedSignal(), func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background))
+		}, func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.Background(s.Palette.Background),
+				s.Align(s.Stretch),
+			).Children(func() {
+				b.macTabBar()
+				b.starNoticeBar()
+			})
+			b.libraryPanelView()
+		})
+	}, 720, 540)
+	tester.SetTitleBar(ui.TitleBar{Height: 36, Left: 78})
+
+	// 1. 后台加载旧记录后经 notifyChange -> dispatchLibMain 刷新，同一已挂载面板自动展示旧收藏和旧历史。
+	b.openLibraryPanel()
+	tester.Frame()
+	if !tester.HasText("暂无收藏") {
+		t.Fatalf("加载完成前应为空态：%v", tester.Texts())
+	}
+	sess, he, be := lib.Snapshot()
+	updated, err := lib.ReloadForSnapshot(sess, he, be)
+	if err != nil || !updated {
+		t.Fatalf("ReloadForSnapshot failed: updated=%v err=%v", updated, err)
+	}
+	drain()
+	tester.Frame()
+	if !tester.HasText("Old Secret Bookmark") {
+		t.Fatalf("后台加载后旧收藏应在同一视图可读：%v", tester.Texts())
+	}
+
+	// 2. 收藏改名：同一列表行原地显示新名称。
+	if err := tester.Click("改名 Old Secret Bookmark"); err != nil {
+		t.Fatal(err)
+	}
+	b.libraryPanel.renameDraft = "Renamed Bookmark"
+	b.libraryPanel.syncSignals()
+	tester.Frame()
+	if err := tester.Click("保存名称"); err != nil {
+		t.Fatal(err)
+	}
+	drain()
+	tester.Frame()
+	if !tester.HasText("Renamed Bookmark") || tester.HasText("Old Secret Bookmark") {
+		t.Fatalf("改名后同一列表行应原地更新名称：%v", tester.Texts())
+	}
+
+	// 切到历史标签页确认旧历史可读。
+	if err := tester.Click("历史记录"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("Old Secret History") {
+		t.Fatalf("旧历史记录应在同一视图可读：%v", tester.Texts())
+	}
+
+	// 3. 锁定后明文立刻消失，且入队但迟到的回调无法恢复列表或明文。
+	if err := lockMgr.Enable("pw-lib-ui"); err != nil {
+		t.Fatal(err)
+	}
+	staleMain := func() { b.RefreshLibrary() }
+	lockMgr.Lock()
+	b.LockSession()
+	tester.Frame()
+	for _, txt := range tester.Texts() {
+		if strings.Contains(txt, "Old Secret History") || strings.Contains(txt, "Renamed Bookmark") || strings.Contains(txt, "old-history.example.com") {
+			t.Fatalf("锁定后界面仍残留明文记录：%q", txt)
+		}
+	}
+	if len(b.historyEntriesSignal().Peek()) != 0 || len(b.bookmarkEntriesSignal().Peek()) != 0 {
+		t.Fatal("锁定后内存列表信号必须清空")
+	}
+	// 迟到主线程回调不得恢复任何明文。
+	staleMain()
+	tester.Frame()
+	if len(b.historyEntriesSignal().Peek()) != 0 || len(b.bookmarkEntriesSignal().Peek()) != 0 || b.libraryPanel.open {
+		t.Fatal("迟到回调不得在锁定期间恢复列表或明文")
+	}
+
+	// 解锁后面板不自动展开，但重新切换两类独立开关时星标与列表入口分别受控。
+	if _, err := lockMgr.Unlock("pw-lib-ui"); err != nil {
+		t.Fatal(err)
+	}
+	b.UnlockSession()
+	tester.Frame()
+	if b.libraryPanel.open {
+		t.Fatal("解锁后不应自动展开旧面板")
+	}
+	if err := lib.ApplyToggleChange(true, false); err != nil {
+		t.Fatal(err)
+	}
+	drain()
+	tester.Frame()
+	if _, ok := tester.Find("收藏"); ok {
+		t.Fatal("关闭收藏后同一视图应隐藏星标")
+	}
+	if _, ok := tester.Find("历史与收藏"); !ok {
+		t.Fatal("仅保留历史时同一视图应仍显示列表入口")
+	}
+
+	assertBrowserSignalGraphClean(t, tester)
+}
+
+// TestBookmarkStarTracksBookmarkableStateOnSameURLReloadAndAuth 验证在历史关闭、仅开收藏时，
+// 同一视图内的星标严格跟随实际可收藏状态：同 URL 重载前后、认证未就绪与认证结束时
+// 显示状态和点击行为始终一致，且不依赖强制刷新全部列表。
+func TestBookmarkStarTracksBookmarkableStateOnSameURLReloadAndAuth(t *testing.T) {
+	b, _, lib := newBrowserWithLibrary(t, false, true)
+	b.authHooks = &authHooks{
+		resolve:  func(context.Context, *auth.Need) *mygo.AuthResponse { return nil },
+		dispatch: func(fn func()) { fn() },
+	}
+	pageURL := "https://fav.example.com/page"
+	if _, err := lib.AddBookmark(pageURL, "Fav Page"); err != nil {
+		t.Fatal(err)
+	}
+
+	tab := b.tabs.add(nil)
+	tab.openedPage = true
+	tab.url = pageURL
+	tab.title = "Fav Page"
+
+	tester := ui.NewTester(func() {
+		b.ensureSignals()
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(s.Palette.Background),
+			s.Align(s.Stretch),
+		).Children(func() {
+			b.macTabBar()
+			b.starNoticeBar()
+		})
+	}, 640, 120)
+	tester.SetTitleBar(ui.TitleBar{Height: 36, Left: 78})
+
+	starHasAccent := func() bool {
+		t.Helper()
+		rect, ok := tester.Find("收藏")
+		if !ok {
+			t.Fatal("未找到收藏星标按钮")
+		}
+		accent := rgba(ui.LightTheme().Accent)
+		img := tester.Image()
+		for y := int(rect.Y); y < int(rect.Y+rect.H); y++ {
+			for x := int(rect.X); x < int(rect.X+rect.W); x++ {
+				if img.RGBAAt(x, y) == accent {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// 1. 初始已收藏网页：星标点亮（Accent 色）。
+	if !starHasAccent() {
+		t.Fatal("已收藏页面初始应显示实心点亮星标")
+	}
+
+	// 2. 同 URL 开始导航（authLoading = true）：星标立刻变为未点亮空星，点击不删除原收藏并提示原因。
+	b.handleWillNavigate(tab, nil, &mygo.NavigateEvent{URL: pageURL})
+	tester.Frame()
+	if starHasAccent() {
+		t.Fatal("认证加载中星标不应继续显示已收藏点亮态")
+	}
+	if err := tester.Click("收藏"); err != nil {
+		t.Fatal(err)
+	}
+	if !lib.IsBookmarked(pageURL) || !tester.HasText("网页正在身份验证中，暂不可收藏") {
+		t.Fatalf("导航认证中点击星标应提示原因且保留原收藏：bookmarked=%v texts=%v", lib.IsBookmarked(pageURL), tester.Texts())
+	}
+	if err := tester.Click("知道了"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. 收到未 ready 的认证质询（authPrompt != nil, ready == false），随后 authLoading 结束但认证仍在进行：
+	// 星标应继续保持空星，点击仍提示认证中且不删除原收藏。
+	b.authHooks.dispatch = func(func()) {} // 阻断 showAuth，保持 authPrompt.ready == false
+	_ = b.handleAuthChallenge(tab, nil, mygo.AuthRequest{Host: "fav.example.com", Port: 443, Scheme: "basic", Realm: "members"})
+	if tab.authPrompt == nil || tab.authPrompt.ready {
+		t.Fatalf("预期创建未就绪的 authPrompt：prompt=%+v", tab.authPrompt)
+	}
+	b.handleDidNavigate(tab, nil, pageURL)
+	b.handleDidFinishLoad(tab, nil, pageURL)
+	tester.Frame()
+	if starHasAccent() {
+		t.Fatal("存在未就绪 authPrompt 时星标不应点亮")
+	}
+	if err := tester.Click("收藏"); err != nil {
+		t.Fatal(err)
+	}
+	if !lib.IsBookmarked(pageURL) || !tester.HasText("网页正在身份验证中，暂不可收藏") {
+		t.Fatalf("未就绪认证中点击星标不应删除收藏：bookmarked=%v texts=%v", lib.IsBookmarked(pageURL), tester.Texts())
+	}
+	if err := tester.Click("知道了"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. 认证取消后 URL 未变且历史关闭（无任何 library 刷新通知）：星标应立即恢复点亮！
+	beforeVersion := b.libraryVersionSignal().Peek()
+	b.cancelTabAuth(tab)
+	tester.Frame()
+	if b.libraryVersionSignal().Peek() != beforeVersion {
+		t.Fatal("取消认证不应强制刷新全部列表")
+	}
+	if !starHasAccent() {
+		t.Fatal("认证结束后同 URL 应立即恢复实心点亮星标")
+	}
+
+	// 5. 同 URL 普通重载（无认证质询、历史关闭、URL 未变）：导航中空星，完成后立即恢复点亮。
+	b.handleWillNavigate(tab, nil, &mygo.NavigateEvent{URL: pageURL})
+	tester.Frame()
+	if starHasAccent() {
+		t.Fatal("同 URL 重载开始时星标应变为未点亮")
+	}
+	b.handleDidNavigate(tab, nil, pageURL)
+	b.handleDidFinishLoad(tab, nil, pageURL)
+	tester.Frame()
+	if b.libraryVersionSignal().Peek() != beforeVersion {
+		t.Fatal("历史关闭且同 URL 重载不应触发全部列表刷新")
+	}
+	if !starHasAccent() {
+		t.Fatal("同 URL 重载完成后星标应恢复实心点亮")
+	}
+
+	// 6. 此时点击星标应与点亮态一致，执行取消收藏并熄灭星标；再点一次重新收藏并点亮。
+	if err := tester.Click("收藏"); err != nil {
+		t.Fatal(err)
+	}
+	if lib.IsBookmarked(pageURL) || starHasAccent() {
+		t.Fatalf("点亮态点击星标应取消收藏并熄灭：bookmarked=%v accent=%v", lib.IsBookmarked(pageURL), starHasAccent())
+	}
+	if err := tester.Click("收藏"); err != nil {
+		t.Fatal(err)
+	}
+	if !lib.IsBookmarked(pageURL) || !starHasAccent() {
+		t.Fatalf("熄灭态点击星标应重新收藏并点亮：bookmarked=%v accent=%v", lib.IsBookmarked(pageURL), starHasAccent())
+	}
+
+	assertBrowserSignalGraphClean(t, tester)
 }

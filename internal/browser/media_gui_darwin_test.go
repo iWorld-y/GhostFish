@@ -80,7 +80,9 @@ func TestNativeWebViewMediaPauseOnLock(t *testing.T) {
 			default:
 			}
 		})
-		a.tabs.add(v)
+		mygo.RunOnMain(func() {
+			a.tabs.add(v)
+		})
 		if err := v.Page().LoadURL(srv.URL + "/"); err != nil {
 			t.Fatal(err)
 		}

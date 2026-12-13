@@ -3,9 +3,11 @@ package browser
 import (
 	"context"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 // browserTab 保存一个页面及地址栏的运行期状态。
@@ -40,6 +42,137 @@ type browserTab struct {
 	authMainFrame     bool
 	authPrepared      *preparedAuth
 	authPrompt        *authPrompt
+
+	signalsInit     bool
+	titleSig        *ui.Signal[string]
+	urlSig          *ui.Signal[string]
+	inputSig        *ui.Signal[string]
+	errorSig        *ui.Signal[string]
+	showsAddressSig *ui.Signal[bool]
+	bookmarkableSig *ui.Signal[bool]
+	viewSig         *ui.Signal[*mygo.WebView]
+	authPromptSig   *ui.Signal[*authPrompt]
+}
+
+func (t *browserTab) ensureSignals() {
+	if t.signalsInit {
+		return
+	}
+	t.signalsInit = true
+	t.titleSig = ui.NewSignal(t.title)
+	t.urlSig = ui.NewSignal(t.url)
+	t.inputSig = ui.NewSignal(t.input)
+	t.errorSig = ui.NewSignal(t.errorText)
+	t.showsAddressSig = ui.NewSignal(t.showsAddress())
+	t.bookmarkableSig = ui.NewSignal(t.bookmarkable())
+	t.viewSig = ui.NewSignal(t.view)
+	t.authPromptSig = ui.NewSignal(t.readyAuthPrompt())
+}
+
+// bookmarkable 报告标签页当前是否处于已打开网页、无认证阻塞且无错误的可收藏状态。
+func (t *browserTab) bookmarkable() bool {
+	return t.openedPage && t.authPrompt == nil && !t.authLoading && t.errorText == ""
+}
+
+func (t *browserTab) readyAuthPrompt() *authPrompt {
+	if t.authPrompt != nil && t.authPrompt.ready {
+		return t.authPrompt
+	}
+	return nil
+}
+
+func (t *browserTab) titleSignal() *ui.Signal[string] {
+	t.ensureSignals()
+	return t.titleSig
+}
+
+func (t *browserTab) urlSignal() *ui.Signal[string] {
+	t.ensureSignals()
+	return t.urlSig
+}
+
+func (t *browserTab) inputSignal() *ui.Signal[string] {
+	t.ensureSignals()
+	return t.inputSig
+}
+
+func (t *browserTab) errorSignal() *ui.Signal[string] {
+	t.ensureSignals()
+	return t.errorSig
+}
+
+func (t *browserTab) showsAddressSignal() *ui.Signal[bool] {
+	t.ensureSignals()
+	return t.showsAddressSig
+}
+
+func (t *browserTab) bookmarkableSignal() *ui.Signal[bool] {
+	t.ensureSignals()
+	return t.bookmarkableSig
+}
+
+func (t *browserTab) viewSignal() *ui.Signal[*mygo.WebView] {
+	t.ensureSignals()
+	return t.viewSig
+}
+
+func (t *browserTab) authPromptSignal() *ui.Signal[*authPrompt] {
+	t.ensureSignals()
+	return t.authPromptSig
+}
+
+func (t *browserTab) setTitle(title string) {
+	t.title = title
+	if t.signalsInit {
+		t.titleSig.Set(title)
+	}
+}
+
+func (t *browserTab) setInput(input string) {
+	t.input = input
+	if t.signalsInit {
+		t.inputSig.Set(input)
+	}
+}
+
+func (t *browserTab) setErrorText(errText string) {
+	t.errorText = errText
+	if t.signalsInit {
+		t.errorSig.Set(errText)
+	}
+	t.syncBookmarkable()
+}
+
+func (t *browserTab) setView(view *mygo.WebView) {
+	t.view = view
+	if t.signalsInit {
+		t.viewSig.Set(view)
+	}
+}
+
+func (t *browserTab) syncShowsAddress() {
+	if t.signalsInit {
+		t.showsAddressSig.Set(t.showsAddress())
+	}
+}
+
+func (t *browserTab) syncBookmarkable() {
+	if t.signalsInit {
+		t.bookmarkableSig.Set(t.bookmarkable())
+	}
+}
+
+func (t *browserTab) syncAuthPrompt() {
+	if t.signalsInit {
+		t.authPromptSig.Set(t.readyAuthPrompt())
+	}
+	t.syncBookmarkable()
+}
+
+func (t *browserTab) syncURLSignal() {
+	if t.signalsInit {
+		t.urlSig.Set(t.url)
+	}
 }
 
 // isReusableBlank 判断当前标签是否为空白、无草稿且无待处理导航，可供列表打开条目直接复用。
@@ -60,10 +193,11 @@ func (t *browserTab) startPageLoad(raw string, startup bool) {
 	t.openingFirstPage = !t.openedPage
 	t.startupLoading = startup && t.openingFirstPage
 	if t.openingFirstPage {
-		t.input = raw
+		t.setInput(raw)
 		t.editing = true
-		t.errorText = ""
+		t.setErrorText("")
 	}
+	t.syncShowsAddress()
 }
 
 // commitPageLoad 在主文档提交时结束新标签的地址输入状态。
@@ -77,8 +211,10 @@ func (t *browserTab) commitPageLoad(raw string) bool {
 	t.openedPage = true
 	t.editing = false
 	t.focused = false
-	t.errorText = ""
+	t.setErrorText("")
 	t.updateURL(raw)
+	t.syncShowsAddress()
+	t.syncBookmarkable()
 	return changed
 }
 
@@ -92,6 +228,7 @@ func (t *browserTab) finishPageLoad(raw string) bool {
 		t.loadingPage = false
 		t.openingFirstPage = false
 	}
+	t.syncShowsAddress()
 	return changed
 }
 
@@ -102,6 +239,7 @@ func (t *browserTab) cancelPageLoad() bool {
 	}
 	t.loadingPage = false
 	t.startupLoading = false
+	t.syncShowsAddress()
 	return true
 }
 
@@ -113,13 +251,16 @@ func (t *browserTab) failPageLoad(source *mygo.WebView, message string) bool {
 	t.loadingPage = false
 	t.startupLoading = false
 	if !t.openingFirstPage {
+		t.syncShowsAddress()
 		return false
 	}
 	t.openedPage = false
 	t.openingFirstPage = false
-	t.input = t.loadingInput
+	t.setInput(t.loadingInput)
 	t.editing = true
-	t.errorText = message
+	t.setErrorText(message)
+	t.syncShowsAddress()
+	t.syncBookmarkable()
 	return true
 }
 
@@ -157,7 +298,10 @@ func (t *browserTab) updateURL(raw string) bool {
 	previousInput := t.input
 	t.url = raw
 	if !t.editing && !t.pending && !t.loadingPage {
-		t.input = raw
+		t.setInput(raw)
+	}
+	if changed {
+		t.syncURLSignal()
 	}
 	return changed || t.input != previousInput
 }
@@ -167,9 +311,9 @@ func (t *browserTab) setFocused(focused bool) bool {
 	blurred := t.focused && !focused
 	if blurred && t.openedPage {
 		t.editing = false
-		t.errorText = ""
+		t.setErrorText("")
 		if !t.pending {
-			t.input = t.url
+			t.setInput(t.url)
 		}
 	}
 	t.focused = focused
@@ -206,6 +350,40 @@ type tabSet struct {
 	items  []*browserTab
 	active *browserTab
 	nextID uint64
+
+	itemsSig  *ui.Signal[[]*browserTab]
+	activeSig *ui.Signal[*browserTab]
+}
+
+func (s *tabSet) ensureSignals() {
+	if s.itemsSig == nil {
+		s.itemsSig = ui.NewSignalFunc(slices.Clone(s.items), nil)
+	}
+	if s.activeSig == nil {
+		s.activeSig = ui.NewSignal(s.active)
+	}
+}
+
+func (s *tabSet) itemsSignal() *ui.Signal[[]*browserTab] {
+	s.ensureSignals()
+	return s.itemsSig
+}
+
+func (s *tabSet) activeSignal() *ui.Signal[*browserTab] {
+	s.ensureSignals()
+	return s.activeSig
+}
+
+func (s *tabSet) syncItems() {
+	if s.itemsSig != nil {
+		s.itemsSig.Set(slices.Clone(s.items))
+	}
+}
+
+func (s *tabSet) syncActive() {
+	if s.activeSig != nil {
+		s.activeSig.Set(s.active)
+	}
 }
 
 // add 添加一个标签并将其设为当前标签。
@@ -214,6 +392,8 @@ func (s *tabSet) add(view *mygo.WebView) *browserTab {
 	tab := &browserTab{id: s.nextID, view: view, title: "新标签页"}
 	s.items = append(s.items, tab)
 	s.active = tab
+	s.syncItems()
+	s.syncActive()
 	return tab
 }
 
@@ -222,6 +402,7 @@ func (s *tabSet) selectTab(tab *browserTab) bool {
 	for _, item := range s.items {
 		if item == tab {
 			s.active = tab
+			s.syncActive()
 			return true
 		}
 	}
@@ -238,6 +419,8 @@ func (s *tabSet) remove(tab *browserTab) (bool, bool) {
 		s.items = append(s.items[:i], s.items[i+1:]...)
 		if len(s.items) == 0 {
 			s.active = nil
+			s.syncItems()
+			s.syncActive()
 			return true, true
 		}
 		if s.active == tab {
@@ -246,9 +429,19 @@ func (s *tabSet) remove(tab *browserTab) (bool, bool) {
 			}
 			s.active = s.items[i]
 		}
+		s.syncItems()
+		s.syncActive()
 		return true, false
 	}
 	return false, false
+}
+
+// reset 清空全部标签页并同步信号。
+func (s *tabSet) reset() {
+	s.items = nil
+	s.active = nil
+	s.syncItems()
+	s.syncActive()
 }
 
 // accepts 判断异步结果是否仍属于一个存在的标签页及其当前导航。
