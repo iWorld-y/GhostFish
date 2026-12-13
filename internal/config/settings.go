@@ -58,9 +58,9 @@ var ShortcutLabels = [4]string{"降低不透明度", "提高不透明度", "切�
 // QuickLockShortcutLabel 是快速锁定动作的显示名称。
 const QuickLockShortcutLabel = "快速锁定"
 
-// DefaultQuickLockShortcut 返回 macOS 默认快速锁定快捷键 ⌘⇧Q。
+// DefaultQuickLockShortcut 返回 macOS 默认快速锁定快捷键 ⌘⇧1。
 func DefaultQuickLockShortcut() ShortcutBinding {
-	return ShortcutBinding{Key: "Q", Command: true, Shift: true}
+	return ShortcutBinding{Key: "1", Command: true, Shift: true}
 }
 
 // ShortcutLabel 返回包含快速锁定在内的快捷键动作名称。
@@ -96,7 +96,7 @@ func DefaultSettings() Settings {
 	}
 }
 
-// EffectiveQuickLockShortcut 返回已配置的快速锁定键，零值时回落到默认 ⌘⇧Q。
+// EffectiveQuickLockShortcut 返回已配置的快速锁定键，零值时回落到默认 ⌘⇧1。
 func (s Settings) EffectiveQuickLockShortcut() ShortcutBinding {
 	if s.QuickLockShortcut == (ShortcutBinding{}) {
 		return DefaultQuickLockShortcut()
@@ -106,7 +106,7 @@ func (s Settings) EffectiveQuickLockShortcut() ShortcutBinding {
 
 // IsLogoutConflictShortcut 判断是否为 macOS 默认注销确认快捷键 ⌘⇧Q。
 func (s ShortcutBinding) IsLogoutConflictShortcut() bool {
-	return s == DefaultQuickLockShortcut()
+	return s == ShortcutBinding{Key: "Q", Command: true, Shift: true}
 }
 
 func ValidShortcutKey(key string) bool {

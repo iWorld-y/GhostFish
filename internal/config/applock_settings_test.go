@@ -6,10 +6,42 @@ import (
 	"testing"
 )
 
+func TestDefaultQuickLockShortcutAndLogoutConflictSeparation(t *testing.T) {
+	wantDefault := ShortcutBinding{Key: "1", Command: true, Shift: true}
+	gotDefault := DefaultQuickLockShortcut()
+	if gotDefault != wantDefault {
+		t.Fatalf("默认快速锁定快捷键应为 Command+Shift+1，实际 %+v", gotDefault)
+	}
+	if gotDefault.Accelerator() != "Command+Shift+1" {
+		t.Fatalf("默认快速锁定 Accelerator 应为 Command+Shift+1，实际 %q", gotDefault.Accelerator())
+	}
+	if !ValidShortcutKey("1") || !validShortcutBinding(gotDefault) {
+		t.Fatalf("数字 1 组合应通过快捷键校验：%+v", gotDefault)
+	}
+	if gotDefault.IsLogoutConflictShortcut() {
+		t.Fatal("默认快速锁定键 Command+Shift+1 不应触发 macOS 注销冲突提示")
+	}
+
+	logoutKey := ShortcutBinding{Key: "Q", Command: true, Shift: true}
+	if !logoutKey.IsLogoutConflictShortcut() {
+		t.Fatal("⌘⇧Q 应被识别为 macOS 注销冲突快捷键")
+	}
+	for _, nonConflict := range []ShortcutBinding{
+		{Key: "Q", Control: true, Shift: true},
+		{Key: "Q", Command: true},
+		{Key: "L", Command: true, Shift: true},
+		{Key: "1", Command: true, Shift: true},
+	} {
+		if nonConflict.IsLogoutConflictShortcut() {
+			t.Fatalf("%+v 不应被识别为注销冲突快捷键", nonConflict)
+		}
+	}
+}
+
 func TestLegacyFourShortcutsUpgradeWithQuickLockDefault(t *testing.T) {
 	setSettingsSupported(t, true)
 	path := filepath.Join(t.TempDir(), "state.json")
-	// 旧配置只包含四组快捷键，且其中一组恰好使用了 ⌘⇧Q。
+	// 旧配置只包含四组快捷键，且其中一组恰好使用了新默认键 ⌘⇧1。
 	legacy := `{
   "opacity": 0.75,
   "click_through": false,
@@ -19,7 +51,7 @@ func TestLegacyFourShortcutsUpgradeWithQuickLockDefault(t *testing.T) {
     "shortcuts": [
       {"key": "-", "command": true, "shift": true},
       {"key": "=", "command": true, "shift": true},
-      {"key": "Q", "command": true, "shift": true},
+      {"key": "1", "command": true, "shift": true},
       {"key": "H", "command": true, "shift": true}
     ],
     "drag_modifiers": {"command": true}
@@ -35,11 +67,11 @@ func TestLegacyFourShortcutsUpgradeWithQuickLockDefault(t *testing.T) {
 	if got.Settings.AppLockEnabled {
 		t.Fatal("旧配置默认不应开启应用锁")
 	}
-	if got.Settings.Shortcuts[ShortcutThrough] != (ShortcutBinding{Key: "Q", Command: true, Shift: true}) {
+	if got.Settings.Shortcuts[ShortcutThrough] != (ShortcutBinding{Key: "1", Command: true, Shift: true}) {
 		t.Fatalf("旧配置四组快捷键不应被重置：%+v", got.Settings.Shortcuts)
 	}
-	if got.Settings.EffectiveQuickLockShortcut() != DefaultQuickLockShortcut() {
-		t.Fatalf("快速锁定默认应为 ⌘⇧Q，实际 %+v", got.Settings.EffectiveQuickLockShortcut())
+	if got.Settings.EffectiveQuickLockShortcut() != (ShortcutBinding{Key: "1", Command: true, Shift: true}) {
+		t.Fatalf("快速锁定默认应为 ⌘⇧1，实际 %+v", got.Settings.EffectiveQuickLockShortcut())
 	}
 
 	// 未开启应用锁时，原有配置校验通过；开启应用锁前若有重复则要求改键。
@@ -54,6 +86,59 @@ func TestLegacyFourShortcutsUpgradeWithQuickLockDefault(t *testing.T) {
 	enabling.QuickLockShortcut = ShortcutBinding{Key: "L", Command: true, Shift: true}
 	if err := ValidateSettings(enabling); err != nil {
 		t.Fatalf("改用不重复的快速锁定键后应通过：%v", err)
+	}
+}
+
+func TestSavedCustomQuickLockShortcutsPreservedIncludingQ(t *testing.T) {
+	setSettingsSupported(t, true)
+	for _, tc := range []struct {
+		name string
+		key  ShortcutBinding
+		raw  string
+	}{
+		{
+			name: "保留已保存的 Command+Shift+Q",
+			key:  ShortcutBinding{Key: "Q", Command: true, Shift: true},
+			raw:  `{"key": "Q", "command": true, "shift": true}`,
+		},
+		{
+			name: "保留已保存的其他自定义组合",
+			key:  ShortcutBinding{Key: "L", Control: true, Alt: true},
+			raw:  `{"key": "L", "control": true, "alt": true}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			raw := `{
+  "opacity": 0.8,
+  "settings": {
+    "min_opacity": 0,
+    "max_opacity": 100,
+    "shortcuts": [
+      {"key": "-", "command": true, "shift": true},
+      {"key": "=", "command": true, "shift": true},
+      {"key": "T", "command": true, "shift": true},
+      {"key": "H", "command": true, "shift": true}
+    ],
+    "drag_modifiers": {"command": true},
+    "app_lock_enabled": true,
+    "quick_lock_shortcut": ` + tc.raw + `
+  }
+}`
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got := LoadState(path, true)
+			if got.Settings == nil {
+				t.Fatal("settings missing")
+			}
+			if got.Settings.QuickLockShortcut != tc.key || got.Settings.EffectiveQuickLockShortcut() != tc.key {
+				t.Fatalf("不得改写用户已保存的合法快速锁定键：got=%+v want=%+v", got.Settings.QuickLockShortcut, tc.key)
+			}
+			if err := ValidateSettings(*got.Settings); err != nil {
+				t.Fatalf("已保存合法自定义快速锁定键应通过校验：%v", err)
+			}
+		})
 	}
 }
 

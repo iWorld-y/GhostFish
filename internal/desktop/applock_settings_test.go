@@ -196,8 +196,23 @@ func TestQuickLockRecordingSuspendsAndHintsVisible(t *testing.T) {
 
 	a.dialog.Open()
 	tester := ui.NewTester(a.dialog.View, 640, 960)
-	if !tester.HasText("隐私与安全") || !tester.HasText("注销") || !tester.HasText("历史记录") {
+	if !tester.HasText("隐私与安全") || !tester.HasText("⌘ ⇧ 1") || !tester.HasText("历史记录") {
 		t.Fatalf("设置文案缺少必要说明：%v", tester.Texts())
+	}
+	if tester.HasText("注销") {
+		t.Fatalf("默认快速锁定键为 ⌘⇧1 时不应显示 macOS 注销冲突提示：%v", tester.Texts())
+	}
+
+	// 选用 ⌘⇧Q 时应明确提示 macOS 注销冲突；改回其他键后提示消失。
+	a.dialog.Draft.QuickLockShortcut = cfg.ShortcutBinding{Key: "Q", Command: true, Shift: true}
+	testerQ := ui.NewTester(a.dialog.View, 640, 960)
+	if !testerQ.HasText("注销") {
+		t.Fatalf("选用 ⌘⇧Q 时应提示 macOS 注销冲突：%v", testerQ.Texts())
+	}
+	a.dialog.Draft.QuickLockShortcut = cfg.DefaultQuickLockShortcut()
+	testerBack := ui.NewTester(a.dialog.View, 640, 960)
+	if testerBack.HasText("注销") {
+		t.Fatalf("改离 ⌘⇧Q 后不应继续显示注销冲突提示：%v", testerBack.Texts())
 	}
 
 	// 开始录入快速锁定键时，所有快捷键（含快速锁定）均应暂停且不触发锁定。
@@ -211,6 +226,9 @@ func TestQuickLockRecordingSuspendsAndHintsVisible(t *testing.T) {
 	a.dialog.EndRecording()
 	if !a.keys.quickLockRegistered || !active[cfg.DefaultQuickLockShortcut()] {
 		t.Fatal("结束录入后应恢复快速锁定键")
+	}
+	if a.st.Settings.QuickLockShortcut.Accelerator() != "Command+Shift+1" {
+		t.Fatalf("默认注册的快速锁定键应为 Command+Shift+1，实际 %q", a.st.Settings.QuickLockShortcut.Accelerator())
 	}
 }
 

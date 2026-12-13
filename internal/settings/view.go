@@ -207,11 +207,11 @@ func (a *Controller) privacySection(c *ui.Context) {
 // shortcutSharingHint 说明 macOS 的快捷键是跨应用共享的，注册成功不代表一定收到按键。
 const shortcutSharingHint = "快捷键可能与其他应用共享，或被系统、其他应用拦截；注册成功也不代表本应用一定能收到按键。若按键被拦截，可能无法用快捷键恢复穿透或隐藏，建议选择不会被占用的组合。"
 
-// quickLockLogoutHint 提醒用户默认快速锁定键与 macOS 系统注销确认冲突。
+// quickLockLogoutHint 提醒用户选用 ⌘⇧Q 时与 macOS 系统注销确认冲突。
 const quickLockLogoutHint = "提示：⌘ ⇧ Q 在 macOS 中默认为系统注销确认快捷键，可能触发系统注销提示或被系统拦截导致应用收不到按键；可点击上方按钮改用其他组合。"
 
 // appLockScopeHint 说明应用锁默认键、重置后果和实际保护边界。
-const appLockScopeHint = "快速锁定默认使用 ⌘ ⇧ Q，仅在启用应用锁时注册。忘记独立密码后，仅能通过清空全部历史记录与收藏夹来重置应用锁。应用锁用于限制访问本应用并保护本地加密记录，不加密网页缓存、Cookie、进程内网页内容或系统备份。"
+const appLockScopeHint = "快速锁定默认使用 ⌘ ⇧ 1，仅在启用应用锁时注册。忘记独立密码后，仅能通过清空全部历史记录与收藏夹来重置应用锁。应用锁用于限制访问本应用并保护本地加密记录，不加密网页缓存、Cookie、进程内网页内容或系统备份。"
 
 // libraryPrivacyHint 说明历史记录与收藏夹的删除范围、不可恢复提示与清理重试规则。
 const libraryPrivacyHint = "历史记录（最多保留 500 条）与收藏夹默认关闭，独立启停且始终加密保存，不开启应用锁也可使用。关闭任一项并确认保存后，将永久清空对应类别的全部本地记录与临时文件且无法恢复；仅关闭一项不会影响另一项。若清理失败，应用会隔离旧数据并在重试清理完成前禁止重新开启。"
